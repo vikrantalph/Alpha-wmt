@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "707531818441",
+    "project_id": "thealphaagency-1e87c",
+    "storage_bucket": "thealphaagency-1e87c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:707531818441:android:037f9fd87ea432a2d45418",
+        "android_client_info": {
+          "package_name": "com.thealphagency.wmt"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALafxt40WZbP4zAlXYr6Ohsfg9Q7Zm7n8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

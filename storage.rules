@@ -1,0 +1,25 @@
+rules_version = '2';
+
+// Chat attachments are uploaded under chat/{room}/{id}/{filename}.
+// Files can be up to 1 GB. Uploaded files stay stored so forwarded
+// messages can keep using the same download URL.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /chat/{roomId}/{fileId}/{fileName} {
+      allow read: if true;
+      allow create: if request.resource.size <= 1024 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    // Related files uploaded with a project.
+    match /project/{projectId}/{fileId}/{fileName} {
+      allow read: if true;
+      allow create: if request.resource.size <= 1024 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

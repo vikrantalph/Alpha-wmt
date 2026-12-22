@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// The app signs in with an employee ID through the studio API.
+// It does not use Firebase Authentication, so these rules allow the
+// collections the app uses and deny every other collection.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Employee profiles, notification tokens, and leave balances.
+    match /user/{employeeId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    // Punch in and punch out records.
+    match /punch/{punchId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    // Tasks can be deleted by the app.
+    match /task/{taskId} {
+      allow read, write: if true;
+    }
+
+    // Attendance status can be cleared by the app.
+    match /attendance/{statusId} {
+      allow read, write: if true;
+    }
+
+    // Activity feed. Entries stay stored.
+    match /activity/{activityId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    // Punch-in alerts shown to admins.
+    match /admin_alert/{alertId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    // Studio settings, including admin IDs and office timing.
+    // appconst/task_notifications stores project task notifications for Windows.
+    match /appconst/{documentId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    // Leave requests stay stored after approval, rejection, or cancellation.
+    match /leave_request/{requestId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    match /rating/{ratingId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

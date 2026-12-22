@@ -1,0 +1,6 @@
+{
+  "dart.flutterSdkPath": "/Users/vixh/fvm/versions/3.50.1",
+  "dart.env": {
+    "FLUTTER_XCODE_SWIFT_ENABLE_EXPLICIT_MODULES": "NO"
+  }
+}

@@ -78,6 +78,10 @@ class DeviceActivity {
   }
 
   static void setLifecycle(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      unawaited(stop());
+      return;
+    }
     final open = _isOpen(state);
     if (open == _open) return;
     _open = open;

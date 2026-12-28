@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../domain/models/chat.dart';
 import '../notifications/chat_alerts.dart';
+import '../notifications/studio_alerts.dart';
 import 'chat_files.dart';
 import 'chat_media.dart';
 import 'chat_store.dart';
@@ -145,6 +146,7 @@ class ChatDirectory extends ChangeNotifier {
     }
     _marks.addAll(state.marks);
     ready = true;
+    StudioAlerts.chatReady = true;
     _notify();
 
     final channels = _root.child('channels');
@@ -243,20 +245,23 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   void _arrived(ChatRoom room, {required bool changed}) {
+    final known = _seenRev.containsKey(room.id);
     final seen = _seenRev[room.id] ?? 0;
     final freshMessage = room.lastRev > seen;
     final freshReply = room.threadRev > seen && room.threadRev > room.lastRev;
     _seenRev[room.id] = room.latestRev;
+    // After a relaunch the first server snapshot is childAdded. A cached room
+    // whose latest rev moved forward is a new message, not a quiet first sync.
+    final alert = changed || (known && room.latestRev > seen);
     if (room.id == openId) {
       opened = room;
       if (foreground) _marks[room.id] = room.latestRev;
     }
     final quiet = room.id == openId && foreground;
-    // macOS already receives the chat push while the app is in the background.
-    // Windows has no push, so a running Windows app still shows the alert.
-    final macBackground =
-        defaultTargetPlatform == TargetPlatform.macOS && !foreground;
-    if (changed && !quiet && !macBackground) {
+    // A running Mac still posts the chat alert. The system push can arrive
+    // late, or the local notifications plugin can swallow the remote banner
+    // while the app is open.
+    if (alert && !quiet) {
       if (freshReply && room.threadSender != me) {
         final body = room.threadText.trim();
         if (body.isNotEmpty) {
@@ -1002,6 +1007,7 @@ class ChatDirectory extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    StudioAlerts.chatReady = false;
     for (final sub in [..._subs, ..._roomSubs]) {
       unawaited(sub.cancel());
     }

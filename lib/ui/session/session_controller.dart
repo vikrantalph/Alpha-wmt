@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../app_const.dart';
 import '../../data/api/studio_api.dart';
+import '../../data/chat/chat_directory.dart';
 import '../../data/firestore/activity_log.dart';
 import '../../data/firestore/office_directory.dart';
 import '../../data/firestore/task_directory.dart';
@@ -19,6 +20,7 @@ import '../../data/notifications/windows_activity_alerts.dart';
 import '../../data/notifications/task_notifications.dart';
 import '../../data/repositories/studio_repository.dart';
 import '../../data/time/trusted_time.dart';
+import '../../domain/models/chat.dart';
 import '../../domain/models/workforce.dart';
 import '../core/format.dart';
 
@@ -35,6 +37,7 @@ class SessionController extends ChangeNotifier {
   final StudioApi _api;
   final SessionStore _store;
   String? savedEmployeeId;
+  ChatDirectory? chat;
 
   static const mockLocationMessage =
       'Mock location detected. Blocked for 10 days or please contact to HR department.';
@@ -366,7 +369,7 @@ class SessionController extends ChangeNotifier {
     if (saved != null) _repository.replaceTasks(saved);
     _repository.promotePlannedTasks(now);
     await _readDepartment();
-    bindAdminAlerts();
+    bindStudioListeners();
     await _loadActivitySeen();
     notifyListeners();
     return true;
@@ -421,7 +424,7 @@ class SessionController extends ChangeNotifier {
     } on Object catch (error, stack) {
       debugPrint('Sign-in continued after a local error: $error\n$stack');
     }
-    bindAdminAlerts();
+    bindStudioListeners();
     alignReminders();
     await _loadActivitySeen();
     notifyListeners();
@@ -455,16 +458,43 @@ class SessionController extends ChangeNotifier {
   }
 
   void bindAdminAlerts() {
-    final id = _repository.account?.employeeId;
-    if (id == null || id.isEmpty) {
+    bindStudioListeners();
+  }
+
+  /// Starts admin, chat, and device listeners as soon as a login is restored,
+  /// including while the welcome screen is still showing.
+  void bindStudioListeners() {
+    final account = _repository.account;
+    final id = account?.employeeId;
+    if (account == null || id == null || id.isEmpty) {
       unawaited(AdminAlerts.stop());
       unawaited(WindowsActivityAlerts.stop());
       unawaited(WindowsTaskAlerts.stop());
+      unawaited(DeviceActivity.stop());
+      _stopChat();
       return;
     }
     unawaited(AdminAlerts.watch(id));
     unawaited(WindowsActivityAlerts.watch(id));
     unawaited(WindowsTaskAlerts.watch(id));
+    unawaited(DeviceActivity.start(id));
+    final desktop =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows;
+    if (!desktop) {
+      _stopChat();
+      return;
+    }
+    final current = chat;
+    if (current != null && current.me == chatKey(id)) return;
+    current?.dispose();
+    chat = ChatDirectory(meId: id, meName: account.name)..start();
+    notifyListeners();
+  }
+
+  void _stopChat() {
+    chat?.dispose();
+    chat = null;
   }
 
   Future<void> signOut() async {
@@ -472,6 +502,7 @@ class SessionController extends ChangeNotifier {
     await WindowsActivityAlerts.stop();
     await WindowsTaskAlerts.stop();
     await DeviceActivity.stop();
+    _stopChat();
     await PunchReminders.clear();
     await _store.clearLogin();
     await AgencyPush.forget();
@@ -500,7 +531,7 @@ class SessionController extends ChangeNotifier {
     if (current == null) return;
     await _store.saveLogin(current);
     await _store.saveDaily(current.employeeId, _repository.loggedDays());
-    await AgencyPush.publish();
+    await AgencyPush.publishWhenReady();
   }
 
   Future<void> resetSession() async {

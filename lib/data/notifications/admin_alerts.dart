@@ -10,11 +10,14 @@ import '../../ui/core/format.dart';
 import '../api/studio_api.dart';
 import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
+import 'studio_alerts.dart';
 
 class AdminAlerts {
   static const _seenKey = 'admin_alert_seen';
   static final _alerts = FirebaseFirestore.instance.collection('admin_alert');
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _watch;
+
+  static bool get watching => _watch != null;
 
   /// Tells admins when someone punches in.
   static Future<void> punchIn({
@@ -73,15 +76,17 @@ class AdminAlerts {
               final title = data['title']?.toString().trim() ?? '';
               final body = data['body']?.toString().trim() ?? '';
               if (body.isEmpty) continue;
-              // Windows has no push, so a running Windows app shows the alert.
-              // Phones and Macs already receive the push while in the background.
-              final windows = defaultTargetPlatform == TargetPlatform.windows;
+              // A running Windows or Mac app shows the alert itself. A phone
+              // in the background already receives the push.
+              final desktop =
+                  defaultTargetPlatform == TargetPlatform.windows ||
+                  defaultTargetPlatform == TargetPlatform.macOS;
               final state = WidgetsBinding.instance.lifecycleState;
               final inFront =
                   state == null ||
                   state == AppLifecycleState.resumed ||
                   state == AppLifecycleState.inactive;
-              if (!windows && !inFront) continue;
+              if (!desktop && !inFront) continue;
               await AgencyPush.showText(
                 title: title.isEmpty ? 'The Alpha Agency' : title,
                 body: body,
@@ -92,11 +97,13 @@ class AdminAlerts {
             debugPrint('Admin alerts were not read: $error\n$stack');
           },
         );
+    StudioAlerts.adminWatching = true;
   }
 
   static Future<void> stop() async {
     await _watch?.cancel();
     _watch = null;
+    StudioAlerts.adminWatching = false;
   }
 
   static Future<void> _publish({

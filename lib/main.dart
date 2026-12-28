@@ -38,10 +38,12 @@ Future<void> main() async {
   } on Object catch (error, stack) {
     debugPrint('Firebase was not started: $error\n$stack');
   }
+  if (defaultTargetPlatform != TargetPlatform.windows) {
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  }
   prepareSystemChrome();
   runApp(const AlphaWorkforceApp());
   if (defaultTargetPlatform != TargetPlatform.windows) {
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     try {
       await AgencyPush.start().timeout(const Duration(seconds: 8));
     } on Object catch (error, stack) {

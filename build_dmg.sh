@@ -10,7 +10,13 @@ echo "Building $APP_NAME..."
 
 flutter clean
 flutter pub get
-flutter build macos --release || exit 1
+/bin/sh tool/write_gemini_dart_defines.sh
+if [ -f secrets/gemini_api_key ]; then
+  GEMINI_API_KEY=$(tr -d '\n\r' < secrets/gemini_api_key)
+  flutter build macos --release --dart-define=GEMINI_API_KEY="$GEMINI_API_KEY" || exit 1
+else
+  flutter build macos --release || exit 1
+fi
 
 if [ ! -d "$APP_PATH" ]; then
     echo "Error: Application not found!"

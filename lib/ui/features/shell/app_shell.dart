@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../data/chat/chat_directory.dart';
 import '../../../data/notifications/device_activity.dart';
-import '../../../domain/models/chat.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -39,7 +38,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _dialogOpen = false;
-  ChatDirectory? _chat;
+  ChatDirectory? _listening;
 
   @override
   void initState() {
@@ -54,9 +53,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _chat?.removeListener(_syncOpenChat);
-    _chat?.dispose();
-    DeviceActivity.stop();
+    _listening?.removeListener(_syncOpenChat);
     super.dispose();
   }
 
@@ -70,34 +67,30 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     session.refreshActivityUnread();
   }
 
-  /// Chat lives with the shell so alerts and the unread badge work on every tab.
+  ChatDirectory? get _chat =>
+      mounted ? SessionScope.of(context).chat : _listening;
+
+  /// Chat lives with the session so alerts start before the welcome screen ends.
   void _alignChat(SessionController session) {
-    final account = session.account;
-    if (account != null) {
-      DeviceActivity.start(account.employeeId);
-    } else {
-      DeviceActivity.stop();
+    final current = session.chat;
+    if (_listening == current) {
+      _syncOpenChat();
+      return;
     }
-    final current = _chat;
-    if (!_desktop || account == null) {
-      _chat = null;
-      current?.removeListener(_syncOpenChat);
-      current?.dispose();
+    _listening?.removeListener(_syncOpenChat);
+    _listening = current;
+    current?.addListener(_syncOpenChat);
+    if (!_desktop || current == null) {
       DeviceActivity.setOpenChat(null, visible: false);
       return;
     }
-    if (current != null && current.me == chatKey(account.employeeId)) return;
-    current?.removeListener(_syncOpenChat);
-    current?.dispose();
-    _chat = ChatDirectory(meId: account.employeeId, meName: account.name)
-      ..start()
-      ..addListener(_syncOpenChat);
+    _syncOpenChat();
   }
 
   void _syncOpenChat() {
     if (!mounted) return;
     final visible = SessionScope.of(context).tab == StudioTab.chat;
-    final chat = _chat;
+    final chat = SessionScope.of(context).chat;
     DeviceActivity.setOpenChat(chat?.openId, visible: visible);
   }
 
@@ -240,7 +233,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           backgroundColor: AlphaColors.black,
           body: Row(
             children: [
-              _Rail(items: items, chat: _chat),
+              _Rail(items: items, chat: session.chat),
               const VerticalDivider(width: 1, color: AlphaColors.line),
               Expanded(
                 child: SafeArea(

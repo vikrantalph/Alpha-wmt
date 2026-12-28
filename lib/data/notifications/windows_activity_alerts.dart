@@ -8,10 +8,10 @@ import '../firestore/activity_log.dart';
 import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
 
-/// Windows has no Firebase Messaging plugin, so push messages cannot reach it.
-/// While the Windows app is running, new activity is shown as a local
-/// notification instead. Admins see punch in, punch out, task updates, and
-/// the other activity in the studio feed.
+/// While the Windows or Mac app is running, new activity is shown as a local
+/// notification. Windows has no push. A running Mac can miss the system banner
+/// even when the phone receives the same push. Admins see punch in, punch out,
+/// task updates, and the other activity in the studio feed.
 class WindowsActivityAlerts {
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _watch;
   static String _employee = '';
@@ -19,7 +19,10 @@ class WindowsActivityAlerts {
   static bool _ready = false;
 
   static Future<void> watch(String employeeId) async {
-    if (defaultTargetPlatform != TargetPlatform.windows) return;
+    if (defaultTargetPlatform != TargetPlatform.windows &&
+        defaultTargetPlatform != TargetPlatform.macOS) {
+      return;
+    }
     final id = employeeId.trim().toUpperCase();
     if (id.isEmpty) {
       await stop();

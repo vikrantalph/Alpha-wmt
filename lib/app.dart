@@ -7,6 +7,7 @@ import 'app_const.dart';
 import 'data/firestore/app_const_directory.dart';
 import 'data/firestore/leave_directory.dart';
 import 'data/notifications/agency_push.dart';
+import 'data/notifications/device_activity.dart';
 import 'ui/core/alpha_theme.dart';
 import 'ui/core/widgets/connection_banner.dart';
 import 'ui/core/session_scope.dart';
@@ -58,7 +59,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _session.alignReminders();
-        _session.bindAdminAlerts();
+        _session.bindStudioListeners();
       });
     }();
   }
@@ -88,6 +89,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    DeviceActivity.setLifecycle(state);
     if (state != AppLifecycleState.resumed) return;
     AppConstDirectory.ensure().then((_) {
       if (!mounted) return;
@@ -95,6 +97,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
       _session.alignReminders();
       _session.bindAdminAlerts();
       AgencyPush.askPermission();
+      AgencyPush.publishWhenReady();
     });
   }
 

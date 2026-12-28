@@ -30,9 +30,9 @@ class ChatNotice {
   }) {
     if (!notifyEnabled) return (phone: false, software: false);
     if (chat && roomOpen) return (phone: false, software: false);
-    var phone = !softwareOpen || phoneOpen;
+    if (chat) return (phone: notifyMessages, software: true);
+    final phone = !softwareOpen || phoneOpen;
     final software = !phoneOpen || softwareOpen;
-    if (chat && !notifyMessages) phone = false;
     return (phone: phone, software: software);
   }
 }

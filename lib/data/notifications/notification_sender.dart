@@ -7,10 +7,11 @@ import '../../app_const.dart';
 import '../../domain/models/chat.dart';
 import '../api/studio_api.dart';
 import '../chat/chat_directory.dart';
+import '../firestore/app_const_directory.dart';
 import 'chat_notice.dart';
 
-/// Sends push notifications through
-/// `https://projects.thealphagency.com/apis/v1/send_notification`.
+/// Sends push notifications through the `push_outbox` Cloud Function, so a
+/// killed phone or Mac still receives the alert. The studio API is the fallback.
 ///
 /// Each person can have a phone token in `fcm_token` and a Windows or macOS
 /// token in `fcm_token_software`.
@@ -20,13 +21,15 @@ import 'chat_notice.dart';
 /// only that software token is notified. If both are open, or neither is open,
 /// both tokens are notified.
 ///
-/// A chat message is not sent when that same conversation is open in the
-/// Windows or macOS app. Phones do not offer chat.
+/// A chat message is sent to the phone when Message is on, unless that same
+/// conversation is open in the Windows or macOS app. Software still receives
+/// chat unless that conversation is open. Phones do not offer chat.
 /// `notify_messages` turns chat pushes off on the phone only.
+/// Admin recipients ignore the phone notification toggles.
 class NotificationSender {
   static final StudioApi _api = StudioApi();
   static final _users = FirebaseFirestore.instance.collection('user');
-  static const _freshFor = Duration(minutes: 3);
+  static const _freshFor = Duration(seconds: 90);
 
   static String _key(String id) => chatKey(id);
 
@@ -52,6 +55,9 @@ class NotificationSender {
       final activity = await _activity();
       final now = DateTime.now().millisecondsSinceEpoch;
       final tokens = <String>{};
+      if (AppConst.adminIds.isEmpty) {
+        await AppConstDirectory.ensure();
+      }
       final users = await _users.get();
       for (final doc in users.docs) {
         final data = doc.data();
@@ -61,7 +67,8 @@ class NotificationSender {
           continue;
         }
         if (skip.isNotEmpty && (id == skip || docId == skip)) continue;
-        if (!_flagOn(data['notify_enabled'])) continue;
+        final admin = AppConst.isAdmin(id) || AppConst.isAdmin(docId);
+        if (!admin && !_flagOn(data['notify_enabled'])) continue;
 
         final sessions = <Map<dynamic, dynamic>>[
           ...?activity[id],
@@ -79,7 +86,7 @@ class NotificationSender {
         final send = ChatNotice.targets(
           chat: type.trim().toLowerCase() == 'chat',
           notifyEnabled: true,
-          notifyMessages: _flagOn(data['notify_messages']),
+          notifyMessages: admin || _flagOn(data['notify_messages']),
           roomOpen: ChatNotice.roomOpen(sessions: sessions, roomId: roomId),
           phoneOpen: phoneOpen,
           softwareOpen: softwareOpen,
@@ -96,6 +103,22 @@ class NotificationSender {
       }
       if (tokens.isEmpty) return 0;
       final heading = title.trim().isEmpty ? 'The Alpha Agency' : title.trim();
+      try {
+        await FirebaseFirestore.instance.collection('push_outbox').add({
+          'employee_ids': wanted?.toList(),
+          'except': skip,
+          'title': heading,
+          'body': message.trim(),
+          'kind': type,
+          'type': type,
+          'image': image,
+          if (roomId.isNotEmpty) 'room_id': roomId,
+          'created_at': FieldValue.serverTimestamp(),
+        });
+        return tokens.length;
+      } on Object catch (error, stack) {
+        debugPrint('Push outbox was not written: $error\n$stack');
+      }
       final results = await Future.wait([
         for (final token in tokens)
           _api.sendNotification(

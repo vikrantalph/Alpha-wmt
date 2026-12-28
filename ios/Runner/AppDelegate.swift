@@ -12,6 +12,7 @@ import flutter_local_notifications
   ) -> Bool {
     FirebaseApp.configure()
     UNUserNotificationCenter.current().delegate = self as UNUserNotificationCenterDelegate
+    application.registerForRemoteNotifications()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

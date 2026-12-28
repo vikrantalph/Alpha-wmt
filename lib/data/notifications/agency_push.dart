@@ -9,6 +9,7 @@ import '../api/studio_api.dart';
 import '../firestore/user_directory.dart';
 import '../local/session_store.dart';
 import 'notify_prefs.dart';
+import 'studio_alerts.dart';
 
 const _channelId = 'agency_messages';
 const _icon = 'ic_stat_punch';
@@ -60,6 +61,8 @@ bool _permissionPrompted = false;
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  // Apple shows a notification payload itself when the app is in the
+  // background. A second local alert would duplicate that banner.
   if (message.notification != null) return;
   await AgencyPush.show(message);
 }
@@ -67,20 +70,25 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 class AgencyPush {
   static Future<void> start() async {
     await _prepare();
-    // Foreground pushes are shown by the app, so chat and admin alerts that
-    // the app already shows from its live listeners are not shown twice.
+    // macOS asks the running app before it shows a banner. The Mac app
+    // presents that banner itself. Phones keep the system banner off in
+    // the foreground, because the phone posts its own local alert.
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
     await FirebaseMessaging.instance
         .setForegroundNotificationPresentationOptions(
-          alert: false,
+          alert: mac,
           badge: true,
-          sound: false,
+          sound: mac,
         );
     FirebaseMessaging.onMessage.listen((message) {
       final kind =
           message.data['kind']?.toString() ??
           message.data['type']?.toString() ??
           '';
-      if (kind == 'chat' || kind == 'admin_alert' || kind == 'punch') return;
+      // Phones have no chat listener, so a foreground chat, admin, or punch
+      // push is shown here. Software keeps the local listeners and only shows
+      // the push when that local path is not running yet.
+      if (_desktop && _localAlertCovers(kind)) return;
       show(message);
     });
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
@@ -158,6 +166,15 @@ class AgencyPush {
       debugPrint('FCM token was not refreshed: $error\n$stack');
       return false;
     }
+  }
+
+  /// Waits for the Apple push token when needed, then saves it.
+  static Future<void> publishWhenReady() async {
+    if (_apple) {
+      await _publishWhenReady();
+      return;
+    }
+    await publish();
   }
 
   static Future<void> publish([String? token]) async {
@@ -248,6 +265,19 @@ class AgencyPush {
 bool get _apple =>
     defaultTargetPlatform == TargetPlatform.iOS ||
     defaultTargetPlatform == TargetPlatform.macOS;
+
+bool get _desktop =>
+    defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.windows;
+
+bool _localAlertCovers(String kind) {
+  final value = kind.trim().toLowerCase();
+  if (value == 'chat') return StudioAlerts.chatReady;
+  if (value == 'admin_alert' || value == 'punch') {
+    return StudioAlerts.adminWatching;
+  }
+  return false;
+}
 
 bool _pushUnavailable(Object error) {
   final text = error.toString().toLowerCase();
@@ -349,13 +379,13 @@ Future<String?> _deviceToken() async {
 }
 
 Future<void> _publishWhenReady() async {
-  for (var attempt = 0; attempt < 10; attempt++) {
+  for (var attempt = 0; attempt < 20; attempt++) {
     final token = await _deviceToken();
     if (token != null && token.isNotEmpty) {
       await AgencyPush.publish(token);
       return;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
   }
 }
 

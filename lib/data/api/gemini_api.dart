@@ -11,6 +11,7 @@ abstract final class GeminiApi {
   static const _url =
       'https://generativelanguage.googleapis.com/v1beta/interactions';
   /// Supplied at build time with `--dart-define=GEMINI_API_KEY=...`.
+  /// Xcode Archive reads the same key from secrets/gemini_api_key.
   /// The key is kept out of source control.
   static const _apiKey = String.fromEnvironment('GEMINI_API_KEY');
 
@@ -91,6 +92,11 @@ abstract final class GeminiApi {
     Object input, {
     void Function(String text)? onUpdate,
   }) async {
+    if (_apiKey.trim().isEmpty) {
+      throw const GeminiException(
+        'AI is not set up on this build. Add the Gemini key and build again.',
+      );
+    }
     String? failure;
     for (var index = 0; index < _models.length; index++) {
       final model = _models[index];
@@ -253,10 +259,17 @@ abstract final class GeminiApi {
   }
 
   static String? _errorMessage(Object? decoded) {
+    // The Interactions API sometimes wraps the error in a one-item list.
+    if (decoded is List && decoded.isNotEmpty) {
+      return _errorMessage(decoded.first);
+    }
     if (decoded is Map) {
       final error = decoded['error'];
       if (error is Map && error['message'] is String) {
         return error['message'] as String;
+      }
+      if (decoded['message'] is String) {
+        return decoded['message'] as String;
       }
     }
     return null;

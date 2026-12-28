@@ -42,7 +42,7 @@ void main() {
       softwareOpen: false,
     );
     expect(send.phone, isTrue);
-    expect(send.software, isFalse);
+    expect(send.software, isTrue);
   });
 
   test('another chat open still notifies', () {
@@ -58,7 +58,7 @@ void main() {
       phoneOpen: false,
       softwareOpen: true,
     );
-    expect(send.phone, isFalse);
+    expect(send.phone, isTrue);
     expect(send.software, isTrue);
   });
 

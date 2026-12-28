@@ -216,7 +216,7 @@ class ProfileView extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (_phoneProfile) ...[
+                    if (_phoneProfile && !session.isAdmin) ...[
                       const SizedBox(height: 14),
                       const RiseIn(
                         delay: Duration(milliseconds: 90),

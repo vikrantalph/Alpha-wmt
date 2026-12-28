@@ -96,7 +96,10 @@ class WindowsTaskAlerts {
           .doc('task_notifications');
 
   static Future<void> watch(String employeeId) async {
-    if (defaultTargetPlatform != TargetPlatform.windows) return;
+    if (defaultTargetPlatform != TargetPlatform.windows &&
+        defaultTargetPlatform != TargetPlatform.macOS) {
+      return;
+    }
     final id = employeeId.trim().toUpperCase();
     if (id.isEmpty) {
       await stop();

@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
 
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
@@ -18,6 +19,8 @@ class MainFlutterWindow: NSWindow {
     self.minSize = NSSize(width: 1100, height: 720)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    // Local notifications registers last and would otherwise swallow remote banners.
+    (NSApp.delegate as? AppDelegate)?.takeNotificationCenter()
 
     // `flutter run` starts the binary directly, and its own `open` call can
     // reach the app before it accepts events, leaving the window behind.

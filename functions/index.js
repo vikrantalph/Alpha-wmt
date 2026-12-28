@@ -1,7 +1,8 @@
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
-const { getDatabase } = require('firebase-admin/database');
+const { getDatabaseWithUrl } = require('firebase-admin/database');
+const { getMessaging } = require('firebase-admin/messaging');
 const { onValueCreated } = require('firebase-functions/v2/database');
 const { onDocumentCreated } = require('firebase-functions/v2/firestore');
 
@@ -16,7 +17,9 @@ function keyOf(id) {
 
 async function activeDevices() {
   try {
-    const snap = await getDatabase(chatDatabaseUrl).ref('chat/active_devices').get();
+    const snap = await getDatabaseWithUrl(chatDatabaseUrl)
+      .ref('chat/active_devices')
+      .get();
     return snap.val() || {};
   } catch (error) {
     console.error('Open devices were not read:', error);
@@ -43,9 +46,11 @@ function roomOpen(sessions, roomId) {
 
 function chatTargets({ chat, notifyMessages, roomIsOpen, phoneOpen, softwareOpen }) {
   if (chat && roomIsOpen) return { phone: false, software: false };
-  let phone = !softwareOpen || phoneOpen;
+  if (chat) {
+    return { phone: notifyMessages, software: true };
+  }
+  const phone = !softwareOpen || phoneOpen;
   const software = !phoneOpen || softwareOpen;
-  if (chat && !notifyMessages) phone = false;
   return { phone, software };
 }
 
@@ -57,11 +62,18 @@ function freshSessions(activity, ids) {
     if (!entry || typeof entry !== 'object') continue;
     for (const session of Object.values(entry)) {
       if (!session || typeof session !== 'object') continue;
-      if (typeof session.at !== 'number' || now - session.at > 3 * 60 * 1000) continue;
+      if (typeof session.at !== 'number' || now - session.at > 90 * 1000) continue;
       sessions.push(session);
     }
   }
   return sessions;
+}
+
+async function adminIdSet(db) {
+  const config = await db.doc('appconst/config').get();
+  const adminIds = config.get('admin_ids');
+  if (!Array.isArray(adminIds)) return new Set();
+  return new Set(adminIds.map(keyOf).filter(Boolean));
 }
 
 async function tokensFor(db, ids, { roomId = '', kind = '' } = {}) {
@@ -69,18 +81,20 @@ async function tokensFor(db, ids, { roomId = '', kind = '' } = {}) {
   const seen = new Set();
   const users = await db.collection('user').get();
   const activity = await activeDevices();
+  const admins = await adminIdSet(db);
   const wanted = ids == null ? null : new Set([...ids].map(keyOf));
   for (const doc of users.docs) {
     const id = keyOf(doc.get('employee_id') || doc.id);
     const docId = keyOf(doc.id);
     if (wanted && !wanted.has(id) && !wanted.has(docId)) continue;
-    if (!flagOn(doc.get('notify_enabled'))) continue;
+    const admin = admins.has(id) || admins.has(docId);
+    if (!admin && !flagOn(doc.get('notify_enabled'))) continue;
     const sessions = freshSessions(activity, id === docId ? [id] : [id, docId]);
     const phoneOpen = sessions.some((session) => session.open === true && session.platform === 'phone');
     const softwareOpen = sessions.some((session) => session.open === true && session.platform === 'software');
     const send = chatTargets({
       chat: kind === 'chat',
-      notifyMessages: flagOn(doc.get('notify_messages')),
+      notifyMessages: admin || flagOn(doc.get('notify_messages')),
       roomIsOpen: roomOpen(sessions, roomId),
       phoneOpen,
       softwareOpen,
@@ -101,47 +115,108 @@ async function tokensFor(db, ids, { roomId = '', kind = '' } = {}) {
 const notificationUrl =
   'https://projects.thealphagency.com/apis/v1/send_notification';
 
-/// Sends one notification per device token through the studio API.
+function pushData({ title, body, kind, roomId = '' }) {
+  return {
+    type: String(kind || ''),
+    kind: String(kind || ''),
+    title: String(title || ''),
+    body: String(body || ''),
+    ...(roomId ? { room_id: String(roomId) } : {}),
+  };
+}
+
+async function sendStudioPush(token, { title, body, kind, roomId = '', image = '' }) {
+  const response = await fetch(notificationUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      device_token: token,
+      title,
+      message: body,
+      image,
+      payload_data: pushData({ title, body, kind, roomId }),
+      aps: 1,
+    }),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    console.error(`Studio notification failed (${response.status}): ${text}`);
+    return false;
+  }
+  try {
+    const decoded = JSON.parse(text);
+    if (decoded && decoded.error === true) {
+      console.error(`Studio notification failed: ${decoded.message}`);
+      return false;
+    }
+  } catch (_) {
+    // A non-JSON success body still means the request was accepted.
+  }
+  console.log(`Studio notification accepted for …${token.slice(-6)}`);
+  return true;
+}
+
+async function sendFcmPush(token, { title, body, kind, roomId = '', image = '' }) {
+  const data = pushData({ title, body, kind, roomId });
+  await getMessaging().send({
+    token,
+    notification: {
+      title,
+      body,
+      ...(image ? { imageUrl: image } : {}),
+    },
+    data,
+    android: {
+      priority: 'high',
+      ttl: 86400000,
+      directBootOk: true,
+      notification: {
+        channelId: 'agency_messages',
+        sound: 'default',
+        priority: 'high',
+        defaultSound: true,
+        defaultVibrateTimings: true,
+        visibility: 'public',
+        clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+      },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '10',
+        'apns-push-type': 'alert',
+        'apns-topic': 'com.thealphagency.wmt',
+      },
+      payload: {
+        aps: {
+          alert: { title, body },
+          sound: 'default',
+          badge: 1,
+        },
+      },
+    },
+  });
+  console.log(`FCM notification accepted for …${token.slice(-6)}`);
+  return true;
+}
+
+/// Sends a notification payload so a killed or background phone or Mac still shows the alert.
+/// Gen2 functions run as the Compute service account, which cannot call FCM here,
+/// so the studio API is the send path that has permission.
 async function sendPush(tokens, { title, body, kind, roomId = '', image = '' }) {
   if (tokens.length === 0) return 0;
   const results = await Promise.all(
     tokens.map(async (token) => {
       try {
-        const response = await fetch(notificationUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            device_token: token,
-            title,
-            message: body,
-            image,
-            payload_data: {
-              type: kind,
-              kind,
-              title,
-              body,
-              ...(roomId ? { room_id: roomId } : {}),
-            },
-            aps: 1,
-          }),
-        });
-        const text = await response.text();
-        if (!response.ok) {
-          console.error(`Notification failed (${response.status}): ${text}`);
-          return false;
+        if (await sendStudioPush(token, { title, body, kind, roomId, image })) {
+          return true;
         }
-        try {
-          const decoded = JSON.parse(text);
-          if (decoded && decoded.error === true) {
-            console.error(`Notification failed: ${decoded.message}`);
-            return false;
-          }
-        } catch (_) {
-          // A non-JSON success body still means the request was accepted.
-        }
-        return true;
+      } catch (studioError) {
+        console.error('Studio notification failed:', studioError);
+      }
+      try {
+        return await sendFcmPush(token, { title, body, kind, roomId, image });
       } catch (error) {
-        console.error('Notification failed:', error);
+        console.error('FCM notification failed:', error);
         return false;
       }
     }),
@@ -168,7 +243,7 @@ exports.notifyChatMessage = onValueCreated(
     const bodyText = text || file || (message.media_id ? 'Sent a file' : '');
     if (!bodyText) return;
 
-    const rtdb = getDatabase(chatDatabaseUrl);
+    const rtdb = getDatabaseWithUrl(chatDatabaseUrl);
     const [channel, members, inbox] = await Promise.all([
       rtdb.ref(`chat/channels/${roomId}`).get(),
       rtdb.ref(`chat/rooms/${roomId}/members`).get(),
@@ -242,11 +317,12 @@ exports.notifyAdminAlert = onDocumentCreated(
     const from = keyOf(data.from_employee_id);
     const ids = adminIds.map(keyOf).filter((id) => id && id !== from);
     const tokens = await tokensFor(db, ids);
-    await sendPush(tokens, {
+    const sent = await sendPush(tokens, {
       title: String(data.title || 'The Alpha Agency').trim() || 'The Alpha Agency',
       body: body.slice(0, 180),
       kind: 'admin_alert',
     });
+    console.log(`Admin alert sent to ${sent} device(s)`);
   },
 );
 
@@ -283,3 +359,38 @@ exports.notifyPunchIn = onCall({ region: 'asia-south2', invoker: 'public' }, asy
   const sent = await sendPush(tokens, { title, body, kind: 'punch' });
   return { sent };
 });
+
+/// Sends task, leave, mention, comment, and activity pushes, including when
+/// the phone or Mac app is killed.
+exports.notifyPushOutbox = onDocumentCreated(
+  { document: 'push_outbox/{pushId}', region: 'asia-south2' },
+  async (event) => {
+    const data = event.data?.data() || {};
+    const title = String(data.title || 'The Alpha Agency').trim() || 'The Alpha Agency';
+    const body = String(data.body || data.message || '').trim();
+    if (!body && !title) return;
+    const kind = String(data.kind || data.type || 'activity').trim() || 'activity';
+    const roomId = String(data.room_id || '').trim();
+    const except = keyOf(data.except);
+    const rawIds = data.employee_ids;
+    const ids = Array.isArray(rawIds)
+      ? rawIds.map(keyOf).filter((id) => id && id !== except)
+      : null;
+    const db = getFirestore();
+    let tokens = await tokensFor(db, ids, { roomId, kind });
+    if (except && ids == null) {
+      const skip = await tokensFor(db, [except], { roomId, kind });
+      const skipSet = new Set(skip);
+      tokens = tokens.filter((token) => !skipSet.has(token));
+    }
+    console.log(`Outbox tokens ${tokens.length} for ${kind}`);
+    const sent = await sendPush(tokens, {
+      title: title.slice(0, 80),
+      body: (body || title).slice(0, 180),
+      kind,
+      roomId,
+      image: String(data.image || ''),
+    });
+    console.log(`Outbox push sent to ${sent} device(s) for ${kind}`);
+  },
+);

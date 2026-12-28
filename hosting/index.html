@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Download · The Alpha Agency</title>
+    <link rel="icon" href="assets/app_icon.png" />
+    <style>
+      @font-face {
+        font-family: Manrope;
+        src: url("assets/Manrope.ttf") format("truetype");
+        font-weight: 500 700;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: Sinoreta;
+        src: url("assets/Sinoreta.otf") format("opentype");
+        font-display: swap;
+      }
+      :root {
+        color-scheme: dark;
+        --black: #000;
+        --panel: #0c0c0c;
+        --line: #2a2a2a;
+        --white: #fff;
+        --mist: #c8c8c8;
+        --mute: #8a8a8a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--black);
+        color: var(--white);
+        font-family: Manrope, sans-serif;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 28px 24px;
+      }
+      main {
+        width: 100%;
+        max-width: 420px;
+      }
+      .logo {
+        width: 54px;
+        height: 60px;
+        display: block;
+      }
+      .kicker {
+        margin: 28px 0 8px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        color: var(--mist);
+      }
+      h1 {
+        margin: 0;
+        font-family: Sinoreta, serif;
+        font-size: 40px;
+        font-weight: 400;
+        line-height: 0.98;
+      }
+      .lead {
+        margin: 16px 0 0;
+        font-size: 16px;
+        line-height: 1.35;
+        color: var(--mist);
+      }
+      .status {
+        margin-top: 18px;
+        padding: 14px 16px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        font-size: 15px;
+        line-height: 1.35;
+      }
+      .status strong {
+        font-weight: 700;
+      }
+      .download {
+        display: block;
+        width: 100%;
+        margin-top: 28px;
+        padding: 16px;
+        border: 0;
+        border-radius: 16px;
+        background: var(--white);
+        color: var(--black);
+        font-family: Manrope, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 1.4px;
+        text-align: center;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      .download[hidden] {
+        display: none;
+      }
+      .alts {
+        display: grid;
+        gap: 10px;
+        margin-top: 14px;
+      }
+      .alt {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        color: var(--white);
+        text-decoration: none;
+        background: var(--panel);
+      }
+      .alt span:last-child {
+        color: var(--mute);
+        font-size: 13px;
+      }
+      .note {
+        margin: 18px 0 0;
+        color: var(--mute);
+        font-size: 13px;
+        line-height: 1.4;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img class="logo" src="assets/logo.svg" alt="The Alpha Agency" />
+      <p class="kicker">SOFTWARE</p>
+      <h1>Download</h1>
+      <p class="lead" id="lead">
+        This page finds Windows or macOS. Tap Download to get the installer.
+      </p>
+      <div class="status" id="status">Checking this computer…</div>
+      <a class="download" id="primary" hidden href="#">DOWNLOAD</a>
+      <div class="alts">
+        <a class="alt" id="macLink" href="downloads/The-Alpha-Agency-macOS.dmg">
+          <span>macOS</span>
+          <span>DMG</span>
+        </a>
+        <a
+          class="alt"
+          id="winLink"
+          href="downloads/The-Alpha-Agency-Windows.zip"
+        >
+          <span>Windows</span>
+          <span>ZIP</span>
+        </a>
+      </div>
+      <p class="note" id="note"></p>
+    </main>
+    <script>
+      const files = {
+        macos: {
+          href: "downloads/The-Alpha-Agency-macOS.dmg",
+          name: "The Alpha Agency.dmg",
+          label: "macOS",
+        },
+        windows: {
+          href: "downloads/The-Alpha-Agency-Windows.zip",
+          name: "The Alpha Agency Windows.zip",
+          label: "Windows",
+        },
+      };
+
+      function detectedOs() {
+        const params = new URLSearchParams(location.search);
+        const forced = (params.get("os") || "").toLowerCase();
+        if (forced === "windows" || forced === "macos") return forced;
+
+        const ua = navigator.userAgent || "";
+        const platform = (
+          navigator.userAgentData && navigator.userAgentData.platform
+            ? navigator.userAgentData.platform
+            : navigator.platform || ""
+        ).toLowerCase();
+        const touchMac =
+          platform === "macintel" && Number(navigator.maxTouchPoints || 0) > 1;
+        if (/iphone|ipad|ipod|android/i.test(ua) || touchMac) return "other";
+        if (platform.includes("win") || /windows/i.test(ua)) return "windows";
+        if (platform.includes("mac") || /mac os x|macintosh/i.test(ua)) {
+          return "macos";
+        }
+        return "other";
+      }
+
+      async function availableFiles() {
+        try {
+          const response = await fetch("downloads/manifest.json", {
+            cache: "no-store",
+          });
+          if (!response.ok) return { macos: false, windows: false };
+          const data = await response.json();
+          return {
+            macos: data.macos === true,
+            windows: data.windows === true,
+          };
+        } catch (_) {
+          return { macos: false, windows: false };
+        }
+      }
+
+      async function boot() {
+        const os = detectedOs();
+        const status = document.getElementById("status");
+        const lead = document.getElementById("lead");
+        const primary = document.getElementById("primary");
+        const note = document.getElementById("note");
+        const ready = await availableFiles();
+        const macReady = ready.macos;
+        const winReady = ready.windows;
+
+        document.getElementById("macLink").hidden = !macReady;
+        document.getElementById("winLink").hidden = !winReady;
+
+        if (os === "macos" || os === "windows") {
+          const file = files[os];
+          const installerReady = os === "macos" ? macReady : winReady;
+          lead.textContent =
+            "This computer is " +
+            file.label +
+            ". Tap Download to get the installer.";
+          if (!installerReady) {
+            status.innerHTML =
+              "<strong>" +
+              file.label +
+              "</strong> was detected. That installer is not on this page yet.";
+            note.textContent = macReady || winReady
+              ? "Use the available download below."
+              : "";
+            return;
+          }
+          status.innerHTML =
+            "Detected <strong>" + file.label + "</strong>.";
+          primary.hidden = false;
+          primary.href = file.href;
+          primary.setAttribute("download", file.name);
+          primary.textContent = "DOWNLOAD FOR " + file.label.toUpperCase();
+          note.textContent =
+            os === "macos"
+              ? "Open the DMG, then drag The Alpha Agency into Applications."
+              : "Unzip the folder, then open The Alpha Agency.";
+          return;
+        }
+
+        lead.textContent =
+          "Choose Windows or macOS to download The Alpha Agency software.";
+        status.innerHTML =
+          "This device is not Windows or macOS. Pick a desktop download below.";
+        note.textContent = "Install the software on a Windows PC or a Mac.";
+      }
+
+      boot();
+    </script>
+  </body>
+</html>

@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../data/notifications/notify_prefs.dart';
+import '../../../data/notifications/punch_reminders.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -10,6 +13,11 @@ import '../../core/widgets/brand_logo.dart';
 import '../../core/widgets/motion.dart';
 import '../../core/widgets/sign_out_button.dart';
 import '../leaves/leaves_view.dart';
+
+bool get _phoneProfile {
+  final platform = defaultTargetPlatform;
+  return platform != TargetPlatform.macOS && platform != TargetPlatform.windows;
+}
 
 class ProfileView extends StatelessWidget {
   const ProfileView({super.key, required this.onSignOut});
@@ -208,6 +216,13 @@ class ProfileView extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (_phoneProfile) ...[
+                      const SizedBox(height: 14),
+                      const RiseIn(
+                        delay: Duration(milliseconds: 90),
+                        child: _NotificationPrefs(),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     RiseIn(
                       delay: const Duration(milliseconds: 100),
@@ -280,6 +295,169 @@ class _LoginDateState extends State<_LoginDate> {
         formatSlashDate(DateTime.now()),
         textAlign: TextAlign.center,
         style: AlphaType.figures(16, color: AlphaColors.mist),
+      ),
+    );
+  }
+}
+
+class _NotificationPrefs extends StatefulWidget {
+  const _NotificationPrefs();
+
+  @override
+  State<_NotificationPrefs> createState() => _NotificationPrefsState();
+}
+
+class _NotificationPrefsState extends State<_NotificationPrefs> {
+  bool _notifications = true;
+  bool _messages = true;
+  bool _ready = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final notifications = await NotifyPrefs.notificationsOn();
+    final messages = await NotifyPrefs.messagesOn();
+    if (!mounted) return;
+    setState(() {
+      _notifications = notifications;
+      _messages = messages;
+      _ready = true;
+    });
+  }
+
+  Future<void> _save({bool? notifications, bool? messages}) async {
+    if (_saving) return;
+    final previousNotifications = _notifications;
+    final previousMessages = _messages;
+    final nextNotifications = notifications ?? _notifications;
+    final nextMessages = messages ?? _messages;
+    setState(() {
+      _notifications = nextNotifications;
+      _messages = nextMessages;
+      _saving = true;
+    });
+    final id = SessionScope.of(context).account?.employeeId ?? '';
+    final saved = await NotifyPrefs.save(
+      employeeId: id,
+      notifications: nextNotifications,
+      messages: nextMessages,
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (!saved) {
+      setState(() {
+        _notifications = previousNotifications;
+        _messages = previousMessages;
+      });
+      await NotifyPrefs.save(
+        employeeId: id,
+        notifications: previousNotifications,
+        messages: previousMessages,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AlphaColors.ink,
+          content: Text(
+            'Notification choices were not saved.',
+            style: AlphaType.body(14),
+          ),
+        ),
+      );
+      return;
+    }
+    if (nextNotifications) {
+      SessionScope.of(context).alignReminders();
+    } else {
+      await PunchReminders.clear();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 16, 10, 8),
+      decoration: alphaPanel(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(
+              'NOTIFICATIONS',
+              style: AlphaType.mark(11, color: AlphaColors.mist, tracking: 1.6),
+            ),
+          ),
+          const SizedBox(height: 6),
+          _ToggleRow(
+            label: 'Notification',
+            detail: 'Studio alerts, tasks, punch, and leave',
+            value: _notifications,
+            onChanged: !_ready || _saving
+                ? null
+                : (value) => _save(notifications: value),
+          ),
+          const _Hairline(),
+          _ToggleRow(
+            label: 'Message',
+            detail: 'Chat message notifications on this phone',
+            value: _messages,
+            onChanged: !_ready || _saving
+                ? null
+                : (value) => _save(messages: value),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToggleRow extends StatelessWidget {
+  const _ToggleRow({
+    required this.label,
+    required this.detail,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String detail;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: AlphaType.body(16, weight: FontWeight.w800)),
+                Text(
+                  detail,
+                  style: AlphaType.body(12, color: AlphaColors.mute),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: value,
+            onChanged: onChanged,
+            activeThumbColor: AlphaColors.black,
+            activeTrackColor: AlphaColors.white,
+            inactiveThumbColor: AlphaColors.mist,
+            inactiveTrackColor: AlphaColors.line,
+          ),
+        ],
       ),
     );
   }

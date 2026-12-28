@@ -767,14 +767,7 @@ DayMark? _markOn(
   final today = dateOnly(now);
   if (date.isAfter(today) || _weekend(day, day.day)) return null;
   if (date == today) {
-    final open = DateTime(
-      now.year,
-      now.month,
-      now.day,
-      AppConst.companyStartHour,
-      AppConst.companyStartMinute,
-    );
-    if (now.isBefore(open)) return null;
+    if (now.isBefore(AppConst.onTimeUntil(now))) return null;
   }
   return DayMark.absent;
 }

@@ -12,13 +12,28 @@ abstract final class AppConst {
   /// Version the studio requires, stored as `app_version`, like `1.0.1.1`.
   static String requiredVersion = '';
 
+  /// Desktop version the studio requires, stored as `software_version`.
+  static String softwareVersion = '1.0.0';
+
+  /// Download page opened on Windows and macOS when the software version does not match.
+  static const softwareUpdateUrl = 'https://thealphaagency-1e87c.web.app';
+
   static String get installedVersion => '$appversion.$buildNumber';
 
+  /// Desktop software version for this build.
+  static String installedSoftwareVersion = '1.0.0';
+
   /// True when the studio has set a version and this build is not that version
-  static bool get needsUpdate {
-    final required = requiredVersion.trim();
-    if (required.isEmpty) return false;
-    return required != installedVersion;
+  static bool get needsUpdate => versionDiffers(requiredVersion);
+
+  /// True when a desktop software version is set and this build is not that version.
+  static bool get needsSoftwareUpdate =>
+      versionDiffers(softwareVersion, installed: installedSoftwareVersion);
+
+  static bool versionDiffers(String required, {String? installed}) {
+    final value = required.trim();
+    if (value.isEmpty) return false;
+    return value != (installed ?? installedVersion);
   }
 
   static double allowedMeters = 100;
@@ -26,6 +41,9 @@ abstract final class AppConst {
   static int companyStartMinute = 0;
   static int companyEndHour = 19;
   static int companyEndMinute = 0;
+
+  /// Minutes after company start that still count as on time. 0 to 60.
+  static int punchBufferMinutes = 0;
   static String adminPassword = '';
   static List<String> adminIds = const [];
   static List<String> projects = const [];
@@ -96,29 +114,36 @@ abstract final class AppConst {
     return !now.isBefore(open);
   }
 
-  /// True when [now] is more than 15 minutes after company start.
+  /// Company start plus the admin buffer. 10:15 is on time with a 15 min buffer.
+  static DateTime onTimeUntil(DateTime day) {
+    return DateTime(
+      day.year,
+      day.month,
+      day.day,
+      companyStartHour,
+      companyStartMinute,
+    ).add(Duration(minutes: punchBufferMinutes.clamp(0, 60).toInt()));
+  }
+
+  /// True when [now] is more than 15 minutes after the on-time cutoff.
   /// AT01 can punch in until 2 hours after company start.
   static bool punchInTooLate(DateTime now, {String employeeId = ''}) {
     final extended = employeeId.trim().toUpperCase() == 'AT01';
-    final cutoff = DateTime(
+    final start = DateTime(
       now.year,
       now.month,
       now.day,
       companyStartHour,
       companyStartMinute,
-    ).add(extended ? const Duration(hours: 2) : const Duration(minutes: 15));
+    );
+    final cutoff = extended
+        ? start.add(const Duration(hours: 2))
+        : onTimeUntil(now).add(const Duration(minutes: 15));
     return now.isAfter(cutoff);
   }
 
   static bool arrivedLate(DateTime start) {
-    final open = DateTime(
-      start.year,
-      start.month,
-      start.day,
-      companyStartHour,
-      companyStartMinute,
-    );
-    return start.isAfter(open);
+    return start.isAfter(onTimeUntil(start));
   }
 
   static bool isAdmin(String employeeId) {
@@ -150,11 +175,21 @@ abstract final class AppConst {
         companyEndHour = end.$1;
         companyEndMinute = end.$2;
       }
+      final buffer = _parseBuffer(
+        timing['buffer'] ?? timing['buffer_minutes'] ?? timing['buffer_time'],
+      );
+      if (buffer != null) punchBufferMinutes = buffer;
     }
+    final topBuffer = _parseBuffer(
+      data['buffer_minutes'] ?? data['punch_buffer'] ?? data['buffer_time'],
+    );
+    if (topBuffer != null) punchBufferMinutes = topBuffer;
     final password = data['admin_password'];
     if (password is String) adminPassword = password;
     final version = data['app_version'];
     if (version is String) requiredVersion = version.trim();
+    final software = data['software_version'];
+    if (software is String) softwareVersion = software.trim();
     final ids = data['admin_ids'];
     if (ids is List) {
       adminIds = [
@@ -197,6 +232,17 @@ abstract final class AppConst {
     final total = (hour * 60 + minute + deltaMinutes) % (24 * 60);
     final wrapped = total < 0 ? total + 24 * 60 : total;
     return (wrapped ~/ 60, wrapped % 60);
+  }
+
+  static int? _parseBuffer(Object? raw) {
+    if (raw == null) return null;
+    final parsed = raw is num
+        ? raw.round()
+        : int.tryParse(raw.toString().trim());
+    if (parsed == null) return null;
+    if (parsed < 0) return 0;
+    if (parsed > 60) return 60;
+    return parsed;
   }
 
   static (int, int)? _parseClock(Object? raw) {

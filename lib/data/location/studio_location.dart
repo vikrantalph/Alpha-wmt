@@ -106,7 +106,7 @@ class StudioLocation {
   }
 
   static LocationSettings _freshFix() {
-    const limit = Duration(seconds: 20);
+    const limit = Duration(seconds: 30);
     if (defaultTargetPlatform == TargetPlatform.android) {
       return AndroidSettings(
         accuracy: LocationAccuracy.best,

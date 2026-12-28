@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app_const.dart';
@@ -8,9 +9,8 @@ import '../../core/session_scope.dart';
 import '../../core/widgets/sign_out_button.dart';
 import '../leaves/leaves_view.dart';
 import 'admin_departments.dart';
-import 'admin_projects.dart';
 
-enum _StudioTab { settings, leaves, departments, projects }
+enum _StudioTab { settings, leaves, departments }
 
 class AdminSettingsView extends StatefulWidget {
   const AdminSettingsView({super.key, required this.onSignOut});
@@ -27,9 +27,11 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
   late int _startMinute;
   late int _endHour;
   late int _endMinute;
+  late int _bufferMinutes;
   late final TextEditingController _coverage;
   late final TextEditingController _password;
   late final TextEditingController _version;
+  late final TextEditingController _softwareVersion;
   late List<String> _adminIds;
   bool _saving = false;
   String? _error;
@@ -41,11 +43,17 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
     _startMinute = AppConst.companyStartMinute;
     _endHour = AppConst.companyEndHour;
     _endMinute = AppConst.companyEndMinute;
+    _bufferMinutes = AppConst.punchBufferMinutes.clamp(0, 60).toInt();
     _coverage = TextEditingController(
       text: AppConst.allowedMeters.toStringAsFixed(0),
     );
     _password = TextEditingController(text: AppConst.adminPassword);
     _version = TextEditingController(text: AppConst.requiredVersion);
+    _softwareVersion = TextEditingController(
+      text: AppConst.softwareVersion.trim().isEmpty
+          ? AppConst.installedSoftwareVersion
+          : AppConst.softwareVersion,
+    );
     _adminIds = [...AppConst.adminIds];
   }
 
@@ -54,6 +62,7 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
     _coverage.dispose();
     _password.dispose();
     _version.dispose();
+    _softwareVersion.dispose();
     super.dispose();
   }
 
@@ -88,6 +97,30 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
     );
   }
 
+  String _bufferLabel(int minutes) {
+    if (minutes <= 0) return '0 min';
+    return '$minutes min';
+  }
+
+  String _bufferHint() {
+    final start = DateTime(2020, 1, 1, _startHour, _startMinute);
+    final onTime = start.add(Duration(minutes: _bufferMinutes));
+    final close = onTime.add(const Duration(minutes: 15));
+    return 'Punch in is on time until ${formatHm(onTime)}. After ${formatHm(close)}, punch in is closed.';
+  }
+
+  Future<void> _pickBuffer() async {
+    final saved = await showDialog<int>(
+      context: context,
+      builder: (context) => _BufferPickerDialog(initialMinutes: _bufferMinutes),
+    );
+    if (!mounted || saved == null) return;
+    setState(() {
+      _bufferMinutes = saved.clamp(0, 60).toInt();
+      _error = null;
+    });
+  }
+
   void _note(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -114,6 +147,13 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
       setState(() => _error = 'Enter the application version like 1.0.1.1.');
       return false;
     }
+    final softwareVersion = _softwareVersion.text.trim().isEmpty
+        ? AppConst.installedSoftwareVersion
+        : _softwareVersion.text.trim();
+    if (!RegExp(r'^\d+(\.\d+)+$').hasMatch(softwareVersion)) {
+      setState(() => _error = 'Enter the software version like 1.0.0.');
+      return false;
+    }
     setState(() {
       _saving = true;
       _error = null;
@@ -124,8 +164,10 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
         startMinute: _startMinute,
         endHour: _endHour,
         endMinute: _endMinute,
+        bufferMinutes: _bufferMinutes,
         adminPassword: _password.text,
         appVersion: version,
+        softwareVersion: softwareVersion,
         adminIds: adminIds,
         areaCoverage: coverage,
       );
@@ -186,12 +228,6 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
                 selected: _tab == _StudioTab.departments,
                 onTap: () => setState(() => _tab = _StudioTab.departments),
               ),
-              const SizedBox(width: 8),
-              _StudioChip(
-                label: 'Projects',
-                selected: _tab == _StudioTab.projects,
-                onTap: () => setState(() => _tab = _StudioTab.projects),
-              ),
             ],
           ),
         ),
@@ -206,11 +242,6 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 96),
                   children: const [AdminDepartments()],
                 )
-              : _tab == _StudioTab.projects
-              ? ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 96),
-                  children: const [AdminProjects()],
-                )
               : ListView(
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 96),
                   children: [
@@ -224,6 +255,17 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
                       label: 'Company end',
                       value: _clock(_endHour, _endMinute),
                       onTap: _pickEnd,
+                    ),
+                    const SizedBox(height: 10),
+                    _TimeRow(
+                      label: 'Buffer time',
+                      value: _bufferLabel(_bufferMinutes),
+                      onTap: _pickBuffer,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _bufferHint(),
+                      style: AlphaType.body(13, color: AlphaColors.mist),
                     ),
                     const SizedBox(height: 10),
                     TextField(
@@ -258,6 +300,21 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
                     const SizedBox(height: 8),
                     Text(
                       'This build is ${AppConst.installedVersion}.',
+                      style: AlphaType.body(13, color: AlphaColors.mist),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _softwareVersion,
+                      keyboardType: TextInputType.text,
+                      style: AlphaType.body(16),
+                      decoration: const InputDecoration(
+                        labelText: 'Software version',
+                        hintText: '1.0.0',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'This software is ${AppConst.installedSoftwareVersion}. Windows and macOS must match this software version.',
                       style: AlphaType.body(13, color: AlphaColors.mist),
                     ),
                     if (_error != null) ...[
@@ -300,6 +357,94 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
             child: StudioSignOutButton(onSignOut: widget.onSignOut),
           ),
       ],
+    );
+  }
+}
+
+class _BufferPickerDialog extends StatefulWidget {
+  const _BufferPickerDialog({required this.initialMinutes});
+
+  final int initialMinutes;
+
+  @override
+  State<_BufferPickerDialog> createState() => _BufferPickerDialogState();
+}
+
+class _BufferPickerDialogState extends State<_BufferPickerDialog> {
+  late int _minutes;
+  late final FixedExtentScrollController _scroll;
+
+  @override
+  void initState() {
+    super.initState();
+    _minutes = widget.initialMinutes.clamp(0, 60).toInt();
+    _scroll = FixedExtentScrollController(initialItem: _minutes);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: AlphaColors.black,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: const BorderSide(color: AlphaColors.line),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('BUFFER TIME', style: AlphaType.mark(12, tracking: 1.4)),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 180,
+                child: cupertino.CupertinoTheme(
+                  data: cupertino.CupertinoThemeData(
+                    brightness: Brightness.dark,
+                    textTheme: cupertino.CupertinoTextThemeData(
+                      pickerTextStyle: AlphaType.body(22),
+                    ),
+                  ),
+                  child: cupertino.CupertinoPicker(
+                    scrollController: _scroll,
+                    itemExtent: 36,
+                    magnification: 1.08,
+                    useMagnifier: true,
+                    backgroundColor: AlphaColors.black,
+                    selectionOverlay:
+                        const cupertino.CupertinoPickerDefaultSelectionOverlay(
+                          background: Color(0x33FFFFFF),
+                        ),
+                    onSelectedItemChanged: (index) => _minutes = index,
+                    children: [
+                      for (var minute = 0; minute <= 60; minute++)
+                        Center(
+                          child: Text('$minute min', style: AlphaType.body(22)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).pop(_minutes),
+                  child: Text('SET', style: AlphaType.mark(13, tracking: 1.2)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

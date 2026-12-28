@@ -1,43 +1,6 @@
 {
   "rules": {
-    ".read": false,
-    ".write": false,
-    "chat": {
-      ".read": true,
-      "messages": {
-        "$room": {
-          ".indexOn": ["rev", "thread_id"],
-          "$message": {
-            ".write": "newData.exists()"
-          }
-        }
-      },
-      "files": {
-        "$room": {
-          "$file": {
-            ".write": "newData.exists()"
-          }
-        }
-      },
-      "channels": {
-        "$channel": {
-          ".write": "newData.exists()"
-        }
-      },
-      "rooms": {
-        "$room": {
-          ".write": true
-        }
-      },
-      "inbox": {
-        ".write": true
-      },
-      "presence": {
-        ".write": true
-      },
-      "active_devices": {
-        ".write": true
-      }
-    }
+    ".read": "now < 1799951400000",
+    ".write": "now < 1799951400000"
   }
 }

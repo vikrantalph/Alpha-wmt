@@ -16,11 +16,35 @@ class AppConstDirectory {
   static Future<void> ensure() async {
     try {
       final existing = await _read();
-      AppConst.apply(existing.data() ?? const <String, dynamic>{});
+      final data = existing.data() ?? const <String, dynamic>{};
+      AppConst.apply(data);
+      await _storeSoftwareVersion(data);
+      await _dropUpdateLinks(data);
     } on Object catch (error, stack) {
       debugPrint('App constants were not loaded: $error\n$stack');
     }
     await loadPageProjects();
+  }
+
+  /// Keeps `software_version` in Firebase at this build when it is not set.
+  static Future<void> _storeSoftwareVersion(Map<String, dynamic> data) async {
+    final stored = data['software_version']?.toString().trim() ?? '';
+    if (stored.isNotEmpty) return;
+    final version = AppConst.installedSoftwareVersion;
+    await _config.set({'software_version': version}, SetOptions(merge: true));
+    AppConst.softwareVersion = version;
+  }
+
+  /// Update links stay in the app, not in Firebase.
+  static Future<void> _dropUpdateLinks(Map<String, dynamic> data) async {
+    if (!data.containsKey('windows_update_url') &&
+        !data.containsKey('macos_update_url')) {
+      return;
+    }
+    await _config.set({
+      'windows_update_url': FieldValue.delete(),
+      'macos_update_url': FieldValue.delete(),
+    }, SetOptions(merge: true));
   }
 
   /// Reads projects saved from the Projects page in `appconst/project`.
@@ -80,18 +104,25 @@ class AppConstDirectory {
     required int startMinute,
     required int endHour,
     required int endMinute,
+    required int bufferMinutes,
     required String adminPassword,
     required String appVersion,
+    required String softwareVersion,
     required List<String> adminIds,
     required double areaCoverage,
   }) async {
+    final buffer = bufferMinutes.clamp(0, 60).toInt();
     final Map<String, dynamic> data = {
       'company_timing': {
         'start': _hhmm(startHour, startMinute),
         'end': _hhmm(endHour, endMinute),
+        'buffer': buffer,
       },
       'admin_password': adminPassword,
       'app_version': appVersion.trim(),
+      'software_version': softwareVersion.trim(),
+      'windows_update_url': FieldValue.delete(),
+      'macos_update_url': FieldValue.delete(),
       'admin_ids': adminIds,
       'area_coverage': areaCoverage,
     };

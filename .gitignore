@@ -48,3 +48,8 @@ app.*.map.json
 .widget_preview/
 
 functions/node_modules/
+
+# Desktop installers served by the download page
+hosting/downloads/*.dmg
+hosting/downloads/*.zip
+hosting/downloads/*.exe

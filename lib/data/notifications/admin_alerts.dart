@@ -2,14 +2,14 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app_const.dart';
 import '../../ui/core/format.dart';
-import '../firestore/app_const_directory.dart';
 import '../api/studio_api.dart';
+import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
-import 'notification_sender.dart';
 
 class AdminAlerts {
   static const _seenKey = 'admin_alert_seen';
@@ -35,12 +35,6 @@ class AdminAlerts {
         title: 'Punch in',
         body: body,
         employeeId: account.employeeId,
-      );
-      await NotificationSender.toAdmins(
-        title: 'Punch in',
-        message: body,
-        type: 'punch',
-        except: account.employeeId,
       );
     } on Object catch (error, stack) {
       debugPrint('Admin punch alert was not sent: $error\n$stack');
@@ -79,6 +73,15 @@ class AdminAlerts {
               final title = data['title']?.toString().trim() ?? '';
               final body = data['body']?.toString().trim() ?? '';
               if (body.isEmpty) continue;
+              // Windows has no push, so a running Windows app shows the alert.
+              // Phones and Macs already receive the push while in the background.
+              final windows = defaultTargetPlatform == TargetPlatform.windows;
+              final state = WidgetsBinding.instance.lifecycleState;
+              final inFront =
+                  state == null ||
+                  state == AppLifecycleState.resumed ||
+                  state == AppLifecycleState.inactive;
+              if (!windows && !inFront) continue;
               await AgencyPush.showText(
                 title: title.isEmpty ? 'The Alpha Agency' : title,
                 body: body,

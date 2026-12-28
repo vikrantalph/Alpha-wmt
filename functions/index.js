@@ -24,6 +24,31 @@ async function activeDevices() {
   }
 }
 
+function flagOn(value) {
+  if (value == null) return true;
+  if (typeof value === 'boolean') return value;
+  return String(value).toLowerCase() !== 'false';
+}
+
+function roomOpen(sessions, roomId) {
+  const room = String(roomId || '').trim();
+  if (!room) return false;
+  return sessions.some(
+    (session) =>
+      session.platform === 'software' &&
+      session.open === true &&
+      String(session.open_room || '') === room,
+  );
+}
+
+function chatTargets({ chat, notifyMessages, roomIsOpen, phoneOpen, softwareOpen }) {
+  if (chat && roomIsOpen) return { phone: false, software: false };
+  let phone = !softwareOpen || phoneOpen;
+  const software = !phoneOpen || softwareOpen;
+  if (chat && !notifyMessages) phone = false;
+  return { phone, software };
+}
+
 function freshSessions(activity, ids) {
   const now = Date.now();
   const sessions = [];
@@ -49,19 +74,20 @@ async function tokensFor(db, ids, { roomId = '', kind = '' } = {}) {
     const id = keyOf(doc.get('employee_id') || doc.id);
     const docId = keyOf(doc.id);
     if (wanted && !wanted.has(id) && !wanted.has(docId)) continue;
+    if (!flagOn(doc.get('notify_enabled'))) continue;
     const sessions = freshSessions(activity, id === docId ? [id] : [id, docId]);
-    if (
-      kind === 'chat' &&
-      roomId &&
-      sessions.some((session) => session.open === true && (session.chat_visible === true || String(session.open_room || '') === roomId))
-    ) {
-      continue;
-    }
     const phoneOpen = sessions.some((session) => session.open === true && session.platform === 'phone');
     const softwareOpen = sessions.some((session) => session.open === true && session.platform === 'software');
+    const send = chatTargets({
+      chat: kind === 'chat',
+      notifyMessages: flagOn(doc.get('notify_messages')),
+      roomIsOpen: roomOpen(sessions, roomId),
+      phoneOpen,
+      softwareOpen,
+    });
     const fields = [];
-    if (!softwareOpen || phoneOpen) fields.push('fcm_token');
-    if (!phoneOpen || softwareOpen) fields.push('fcm_token_software');
+    if (send.phone) fields.push('fcm_token');
+    if (send.software) fields.push('fcm_token_software');
     for (const field of fields) {
       const token = doc.get(field);
       if (typeof token !== 'string' || !token.trim() || seen.has(token.trim())) continue;
@@ -204,7 +230,7 @@ function memberDataName(inboxData, roomId) {
 /// Sends admin alerts as push notifications, so they arrive when the app is
 /// in the background or closed.
 exports.notifyAdminAlert = onDocumentCreated(
-  { document: 'admin_alert/{alertId}', region: 'us-central1' },
+  { document: 'admin_alert/{alertId}', region: 'asia-south2' },
   async (event) => {
     const data = event.data?.data() || {};
     const body = String(data.body || '').trim();
@@ -224,7 +250,7 @@ exports.notifyAdminAlert = onDocumentCreated(
   },
 );
 
-exports.notifyPunchIn = onCall({ region: 'us-central1', invoker: 'public' }, async (request) => {
+exports.notifyPunchIn = onCall({ region: 'asia-south2', invoker: 'public' }, async (request) => {
   const name = String(request.data?.name || '').trim().slice(0, 80);
   const time = String(request.data?.time || '').trim().slice(0, 20);
   const customTitle = String(request.data?.title || '').trim().slice(0, 40);

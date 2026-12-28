@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'notify_prefs.dart';
+
 class ChatAlerts {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -45,6 +47,7 @@ class ChatAlerts {
     required String body,
   }) async {
     try {
+      if (!await NotifyPrefs.allows(kind: 'chat')) return;
       if (!_ready) {
         await _plugin.initialize(
           settings: const InitializationSettings(

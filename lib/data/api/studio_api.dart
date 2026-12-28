@@ -104,6 +104,7 @@ class LoginOutcome {
 
 class StudioApi {
   static const baseUrl = 'https://projects.thealphagency.com/apis/v1/';
+  static const timeout = Duration(seconds: 30);
 
   Future<LoginOutcome> loginById(String employeeId) async {
     final request = http.MultipartRequest(
@@ -111,8 +112,8 @@ class StudioApi {
       Uri.parse('${baseUrl}login_by_id'),
     );
     request.fields['employee_id'] = employeeId;
-    final streamed = await request.send().timeout(const Duration(seconds: 20));
-    final body = await streamed.stream.bytesToString();
+    final streamed = await request.send().timeout(timeout);
+    final body = await streamed.stream.bytesToString().timeout(timeout);
     final decoded = jsonDecode(body);
     if (decoded is! Map) {
       return const LoginOutcome.fail('Could not read the studio response.');
@@ -157,8 +158,8 @@ class StudioApi {
     request.fields['type'] = type;
     request.fields['distance'] = distance.toStringAsFixed(1);
     request.fields['device_type'] = _deviceType;
-    final streamed = await request.send().timeout(const Duration(seconds: 20));
-    final body = await streamed.stream.bytesToString();
+    final streamed = await request.send().timeout(timeout);
+    final body = await streamed.stream.bytesToString().timeout(timeout);
     if (body.trim().isEmpty) {
       if (streamed.statusCode >= 400) return 'Could not record the punch.';
       return null;
@@ -202,7 +203,7 @@ class StudioApi {
               'aps': 1,
             }),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(timeout);
       if (response.statusCode >= 400) {
         debugPrint(
           'Notification was not sent (${response.statusCode}): ${response.body}',
@@ -246,8 +247,8 @@ class StudioApi {
     request.fields['device_type'] = software
         ? (defaultTargetPlatform == TargetPlatform.macOS ? 'macos' : 'windows')
         : _deviceType;
-    final streamed = await request.send().timeout(const Duration(seconds: 20));
-    final body = await streamed.stream.bytesToString();
+    final streamed = await request.send().timeout(timeout);
+    final body = await streamed.stream.bytesToString().timeout(timeout);
     final trimmed = body.trimLeft();
     final isJson = trimmed.startsWith('{') || trimmed.startsWith('[');
     Map? decoded;

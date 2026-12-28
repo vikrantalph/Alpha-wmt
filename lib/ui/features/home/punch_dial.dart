@@ -40,6 +40,7 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
   bool _pressed = false;
   bool _locating = false;
   bool _handling = false;
+  DateTime? _ignoreTapsUntil;
   String? _cover;
   DateTime? _coverChecked;
   Future<void>? _coverTask;
@@ -141,61 +142,74 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
 
   Future<void> _onPunch() async {
     if (_locating || _handling) return;
-    // Lock immediately so repeated taps during location checks cannot
-    // start more than one punch.
+    final until = _ignoreTapsUntil;
+    if (until != null && DateTime.now().isBefore(until)) return;
+    // Lock and show loading on this tap, before any location or network wait.
     _handling = true;
     final punchingIn = !SessionScope.of(context).isOnFloor;
-    if (punchingIn) _setLocating(true, punchingIn: true);
+    setState(() {});
+    _setLocating(true, punchingIn: punchingIn);
+    var punchedIn = false;
     try {
-      await _punch();
+      punchedIn = await _punch(punchingIn: punchingIn);
     } finally {
       _handling = false;
+      if (punchedIn) {
+        _ignoreTapsUntil = DateTime.now().add(
+          const Duration(milliseconds: 800),
+        );
+      }
       if (_locating) _setLocating(false);
       _hideLoading();
+      if (mounted) setState(() {});
     }
   }
 
-  Future<void> _punch() async {
+  Future<bool> _punch({required bool punchingIn}) async {
     final session = SessionScope.of(context);
-    final punchingIn = !session.isOnFloor;
+    if (punchingIn && session.isOnFloor) return false;
+    if (!punchingIn && !session.isOnFloor && session.pendingMissed == null) {
+      return false;
+    }
     if (punchingIn && !session.canPunchInHere) {
       _setLocating(false);
       _showPunchFailure(SessionController.desktopPunchInMessage);
-      return;
+      return false;
     }
     if (punchingIn) {
       final blocked = await session.blockIfMockLocation();
-      if (!mounted) return;
+      if (!mounted) return false;
       if (blocked != null) {
         _setLocating(false);
         await _showLocationWarning(
           LocationGate(mocked: true, message: blocked),
         );
-        return;
+        return false;
       }
       await _readCover(force: true);
-      if (!mounted) return;
+      if (!mounted) return false;
       final cover = punchCoverMessage(_cover);
       if (cover != null) {
         _setLocating(false);
         _showPunchFailure(cover);
-        return;
+        return false;
       }
     }
     if (!punchingIn && session.pendingMissed != null) {
       _setLocating(true, punchingIn: false);
       final failure = await session.closePendingPunchOut();
-      if (!mounted) return;
+      if (!mounted) return false;
       _setLocating(false);
       if (failure != null) {
         _showPunchFailure(failure);
-        return;
+        return false;
       }
       HapticFeedback.mediumImpact();
-      return;
+      return false;
     }
     _PunchOutAnswer? leaving;
     if (!punchingIn) {
+      _setLocating(false);
       final pending = SessionScope.of(context).pendingToday;
       leaving = await showModalBottomSheet<_PunchOutAnswer>(
         context: context,
@@ -217,7 +231,7 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
           );
         },
       );
-      if (leaving == null || !mounted) return;
+      if (leaving == null || !mounted) return false;
     }
     if (!punchingIn) {
       _setLocating(true, punchingIn: false);
@@ -226,18 +240,18 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
         pendingReason: leaving?.reason,
         moveNextDay: leaving?.moveNextDay ?? false,
       );
-      if (!mounted) return;
+      if (!mounted) return false;
       _setLocating(false);
       if (failure != null) {
         _showPunchFailure(failure);
-        return;
+        return false;
       }
       HapticFeedback.mediumImpact();
-      return;
+      return false;
     }
     _setLocating(true, punchingIn: true);
     final gate = await SessionScope.of(context).gatePunch(punchingIn: true);
-    if (!mounted) return;
+    if (!mounted) return false;
     if (gate.message != null || gate.meters == null) {
       _setLocating(false);
       await _showLocationWarning(
@@ -245,17 +259,19 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
             ? const LocationGate(message: 'Could not read your location.')
             : gate,
       );
-      return;
+      return false;
     }
+    if (SessionScope.of(context).isOnFloor) return true;
     final failure = await SessionScope.of(context).punchIn(gate.meters!);
-    if (!mounted) return;
+    if (!mounted) return false;
     _setLocating(false);
     if (failure != null) {
       _showPunchFailure(failure);
-      return;
+      return SessionScope.of(context).isOnFloor;
     }
     HapticFeedback.lightImpact();
     _burst.forward(from: 0);
+    return true;
   }
 
   void _showPunchFailure(String message) {
@@ -334,11 +350,12 @@ class _PunchDialState extends State<PunchDial> with TickerProviderStateMixin {
             'wfh' => 'WORK FROM HOME',
             _ => 'PUNCH IN',
           };
+    final busy = _handling || _locating;
     return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTap: _onPunch,
+      onTapDown: busy ? null : (_) => setState(() => _pressed = true),
+      onTapCancel: busy ? null : () => setState(() => _pressed = false),
+      onTapUp: busy ? null : (_) => setState(() => _pressed = false),
+      onTap: busy ? null : _onPunch,
       child: AnimatedScale(
         scale: _pressed ? 0.97 : 1,
         duration: AlphaMotion.press,

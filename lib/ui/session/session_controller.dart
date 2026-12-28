@@ -13,6 +13,7 @@ import '../../data/location/studio_location.dart';
 import '../../data/notifications/admin_alerts.dart';
 import '../../data/notifications/device_activity.dart';
 import '../../data/notifications/agency_push.dart';
+import '../../data/notifications/notify_prefs.dart';
 import '../../data/notifications/punch_reminders.dart';
 import '../../data/notifications/windows_activity_alerts.dart';
 import '../../data/notifications/task_notifications.dart';
@@ -358,6 +359,7 @@ class SessionController extends ChangeNotifier {
     final days = await _store.readDaily(account.employeeId);
     _repository.applyAccount(account, days: days);
     mockLocation = await UserDirectory.isMockLocation(account.employeeId);
+    await NotifyPrefs.load(account.employeeId);
     await syncPunchState();
     await _persistSession(account.employeeId);
     final saved = await TaskDirectory.load(account.employeeId);
@@ -412,6 +414,7 @@ class SessionController extends ChangeNotifier {
         software: desktop,
       );
       mockLocation = await UserDirectory.isMockLocation(account.employeeId);
+      await NotifyPrefs.load(account.employeeId);
       final saved = await TaskDirectory.load(account.employeeId);
       if (saved != null && saved.isNotEmpty) _repository.replaceTasks(saved);
       await _readDepartment();
@@ -660,6 +663,7 @@ class SessionController extends ChangeNotifier {
 
   Future<String?> punchIn(double distance) async {
     if (!canPunchInHere) return desktopPunchInMessage;
+    if (isOnFloor || _savingPunch) return 'You are already punched in.';
     final blocked = await blockIfMockLocation();
     if (blocked != null) return blocked;
     final now = await TrustedTime.now();
@@ -710,12 +714,14 @@ class SessionController extends ChangeNotifier {
     String? pendingReason,
     bool moveNextDay = false,
   }) async {
+    if (_savingPunch) return 'Punch out is already being saved.';
     final now = await TrustedTime.now();
     if (now == null) return TrustedTime.unavailableMessage;
     final pending = _repository.pendingPunchOut();
     if (pending != null && !isSameDay(pending.start, now)) {
       return closePendingPunchOut();
     }
+    if (!isOnFloor) return 'You are not punched in.';
     final reason = pendingReason?.trim();
     final hasReason = reason != null && reason.isNotEmpty;
     if (hasReason || moveNextDay) {
@@ -862,8 +868,14 @@ class SessionController extends ChangeNotifier {
     final account = _repository.account;
     if (account == null || account.token.isEmpty) return 'Sign in again.';
     if (punchingIn && mockLocation) return mockLocationMessage;
-    if (punchingIn && _savingPunch) return 'You are already punched in.';
-    if (punchingIn) _savingPunch = true;
+    if (_savingPunch) {
+      return punchingIn
+          ? 'You are already punched in.'
+          : 'Punch out is already being saved.';
+    }
+    if (punchingIn && isOnFloor) return 'You are already punched in.';
+    if (!punchingIn && !isOnFloor) return 'You are not punched in.';
+    _savingPunch = true;
     try {
       final punchedAt = at ?? await TrustedTime.now();
       if (punchedAt == null) return TrustedTime.unavailableMessage;
@@ -905,7 +917,7 @@ class SessionController extends ChangeNotifier {
       alignReminders();
       return null;
     } finally {
-      if (punchingIn) _savingPunch = false;
+      _savingPunch = false;
     }
   }
 

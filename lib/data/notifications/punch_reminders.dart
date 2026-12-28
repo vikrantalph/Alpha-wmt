@@ -5,6 +5,7 @@ import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../app_const.dart';
+import 'notify_prefs.dart';
 
 class PunchReminders {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -47,7 +48,7 @@ class PunchReminders {
     return _run(() async {
       if (!await _ready()) return;
       try {
-        if (admin) {
+        if (admin || !await NotifyPrefs.notificationsOn()) {
           await _cancelAll();
           return;
         }

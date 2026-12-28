@@ -7,6 +7,7 @@ import '../../app_const.dart';
 import '../../domain/models/chat.dart';
 import '../api/studio_api.dart';
 import '../chat/chat_directory.dart';
+import 'chat_notice.dart';
 
 /// Sends push notifications through
 /// `https://projects.thealphagency.com/apis/v1/send_notification`.
@@ -19,7 +20,9 @@ import '../chat/chat_directory.dart';
 /// only that software token is notified. If both are open, or neither is open,
 /// both tokens are notified.
 ///
-/// A chat message is not sent to someone who has that conversation open.
+/// A chat message is not sent when that same conversation is open in the
+/// Windows or macOS app. Phones do not offer chat.
+/// `notify_messages` turns chat pushes off on the phone only.
 class NotificationSender {
   static final StudioApi _api = StudioApi();
   static final _users = FirebaseFirestore.instance.collection('user');
@@ -58,24 +61,12 @@ class NotificationSender {
           continue;
         }
         if (skip.isNotEmpty && (id == skip || docId == skip)) continue;
+        if (!_flagOn(data['notify_enabled'])) continue;
 
         final sessions = <Map<dynamic, dynamic>>[
           ...?activity[id],
           if (docId != id) ...?activity[docId],
         ].where((session) => _fresh(session, now)).toList();
-
-        // While this person has Chat open on any device, a chat message
-        // is not sent to their phone or to their Mac.
-        if (type == 'chat' &&
-            sessions.any(
-              (session) =>
-                  session['open'] == true &&
-                  (session['chat_visible'] == true ||
-                      (roomId.isNotEmpty &&
-                          session['open_room']?.toString() == roomId)),
-            )) {
-          continue;
-        }
 
         final phoneOpen = sessions.any(
           (session) =>
@@ -85,14 +76,20 @@ class NotificationSender {
           (session) =>
               session['open'] == true && session['platform'] == 'software',
         );
-        final sendPhone = !softwareOpen || phoneOpen;
-        final sendSoftware = !phoneOpen || softwareOpen;
+        final send = ChatNotice.targets(
+          chat: type.trim().toLowerCase() == 'chat',
+          notifyEnabled: true,
+          notifyMessages: _flagOn(data['notify_messages']),
+          roomOpen: ChatNotice.roomOpen(sessions: sessions, roomId: roomId),
+          phoneOpen: phoneOpen,
+          softwareOpen: softwareOpen,
+        );
 
-        if (sendPhone) {
+        if (send.phone) {
           final token = data['fcm_token']?.toString().trim() ?? '';
           if (token.isNotEmpty) tokens.add(token);
         }
-        if (sendSoftware) {
+        if (send.software) {
           final token = data['fcm_token_software']?.toString().trim() ?? '';
           if (token.isNotEmpty) tokens.add(token);
         }
@@ -120,6 +117,12 @@ class NotificationSender {
       debugPrint('Notification was not sent: $error\n$stack');
       return 0;
     }
+  }
+
+  static bool _flagOn(Object? value) {
+    if (value == null) return true;
+    if (value is bool) return value;
+    return '$value'.toLowerCase() != 'false';
   }
 
   static bool _fresh(Map<dynamic, dynamic> session, int now) {

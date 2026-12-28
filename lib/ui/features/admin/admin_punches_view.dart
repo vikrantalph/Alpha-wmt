@@ -1393,14 +1393,7 @@ class _StatusPill extends StatelessWidget {
 }
 
 String _lateByLabel(DateTime start) {
-  final open = DateTime(
-    start.year,
-    start.month,
-    start.day,
-    AppConst.companyStartHour,
-    AppConst.companyStartMinute,
-  );
-  final minutes = start.difference(open).inMinutes;
+  final minutes = start.difference(AppConst.onTimeUntil(start)).inMinutes;
   if (minutes < 1) return 'Just late';
   if (minutes < 60) return '$minutes m late';
   final hours = minutes ~/ 60;

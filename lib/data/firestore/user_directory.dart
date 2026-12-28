@@ -302,6 +302,50 @@ class UserDirectory {
     }
   }
 
+  /// Phone notification choices. Missing fields stay on.
+  static Future<({bool notifications, bool messages})?> readNotifyPrefs(
+    String employeeId,
+  ) async {
+    final id = employeeId.trim();
+    if (id.isEmpty) return (notifications: true, messages: true);
+    try {
+      final existing = await _users.doc(id).get();
+      final data = existing.data();
+      return (
+        notifications: _flagOn(data?['notify_enabled']),
+        messages: _flagOn(data?['notify_messages']),
+      );
+    } on Object catch (error, stack) {
+      debugPrint('Notification choices were not read: $error\n$stack');
+      return null;
+    }
+  }
+
+  static Future<bool> saveNotifyPrefs({
+    required String employeeId,
+    required bool notifications,
+    required bool messages,
+  }) async {
+    final id = employeeId.trim();
+    if (id.isEmpty) return false;
+    try {
+      await _users.doc(id).set({
+        'notify_enabled': notifications,
+        'notify_messages': messages,
+      }, SetOptions(merge: true));
+      return true;
+    } on Object catch (error, stack) {
+      debugPrint('Notification choices were not saved: $error\n$stack');
+      return false;
+    }
+  }
+
+  static bool _flagOn(Object? value) {
+    if (value == null) return true;
+    if (value is bool) return value;
+    return '$value'.toLowerCase() != 'false';
+  }
+
   static String get _deviceType {
     return switch (defaultTargetPlatform) {
       TargetPlatform.iOS => 'ios',

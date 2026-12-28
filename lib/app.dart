@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -62,8 +63,18 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
     }();
   }
 
+  bool get _updateRequired {
+    final desktop =
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    if (desktop && AppConst.softwareVersion.trim().isNotEmpty) {
+      return AppConst.needsSoftwareUpdate;
+    }
+    return AppConst.needsUpdate;
+  }
+
   void _lockIfUpdate() {
-    if (!mounted || !AppConst.needsUpdate) return;
+    if (!mounted || !_updateRequired) return;
     setState(() {});
   }
 
@@ -107,7 +118,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
               ),
             ),
             child: ConnectionBanner(
-              child: AppConst.needsUpdate
+              child: _updateRequired
                   ? const ForceUpdateView()
                   : child ?? const SizedBox.shrink(),
             ),

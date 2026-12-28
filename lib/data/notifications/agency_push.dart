@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/studio_api.dart';
 import '../firestore/user_directory.dart';
 import '../local/session_store.dart';
+import 'notify_prefs.dart';
 
 const _channelId = 'agency_messages';
 const _icon = 'ic_stat_punch';
@@ -202,8 +203,10 @@ class AgencyPush {
   static Future<void> showText({
     required String title,
     required String body,
+    String kind = '',
   }) async {
     if (body.isEmpty) return;
+    if (!await NotifyPrefs.allows(kind: kind)) return;
     await _prepare();
     final raw = '$title|$body';
     await _notifications.show(
@@ -226,6 +229,11 @@ class AgencyPush {
         : title;
     final text = body ?? '';
     if (text.isEmpty && title == null) return;
+    final kind =
+        message.data['kind']?.toString() ??
+        message.data['type']?.toString() ??
+        '';
+    if (!await NotifyPrefs.allows(kind: kind)) return;
     await _prepare();
     final raw = message.messageId ?? '${message.hashCode}';
     await _notifications.show(

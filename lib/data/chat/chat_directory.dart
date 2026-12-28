@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 
 import '../../domain/models/chat.dart';
 import '../notifications/chat_alerts.dart';
-import '../notifications/notification_sender.dart';
 import 'chat_files.dart';
 import 'chat_media.dart';
 import 'chat_store.dart';
@@ -253,7 +252,11 @@ class ChatDirectory extends ChangeNotifier {
       if (foreground) _marks[room.id] = room.latestRev;
     }
     final quiet = room.id == openId && foreground;
-    if (changed && !quiet) {
+    // macOS already receives the chat push while the app is in the background.
+    // Windows has no push, so a running Windows app still shows the alert.
+    final macBackground =
+        defaultTargetPlatform == TargetPlatform.macOS && !foreground;
+    if (changed && !quiet && !macBackground) {
       if (freshReply && room.threadSender != me) {
         final body = room.threadText.trim();
         if (body.isNotEmpty) {
@@ -950,68 +953,6 @@ class ChatDirectory extends ChangeNotifier {
       }
     }
     await _root.update(updates);
-    unawaited(
-      _notifyChat(
-        room: room,
-        text: text,
-        mediaName: mediaName,
-        mediaUrl: mediaUrl,
-        inThread: thread.isNotEmpty,
-      ),
-    );
-  }
-
-  /// Sends the new message to the other people in [room], on their phones
-  /// and on their Windows or macOS apps.
-  Future<void> _notifyChat({
-    required ChatRoom room,
-    required String text,
-    required String mediaName,
-    required String mediaUrl,
-    required bool inThread,
-  }) async {
-    final bodyText = text.trim().isNotEmpty
-        ? text.trim()
-        : mediaName.trim().isNotEmpty
-        ? mediaName.trim()
-        : 'Sent a file';
-    Iterable<String>? recipients;
-    if (room.isPrivate) {
-      final current = await _membersFor(room);
-      recipients = current.keys;
-    } else if (room.isChannel) {
-      recipients = null;
-    } else if (room.peerId.isNotEmpty) {
-      recipients = [room.peerId];
-    } else {
-      return;
-    }
-    var title = room.title.trim();
-    if (!room.isChannel) title = meName.trim().isEmpty ? me : meName.trim();
-    if (title.isEmpty) title = 'The Alpha Agency';
-    if (inThread) title = '$title · thread';
-    final body = room.isChannel && meName.trim().isNotEmpty
-        ? '${meName.trim()}: $bodyText'
-        : bodyText;
-    final imageName = mediaName.toLowerCase();
-    final image =
-        mediaUrl.startsWith('http') &&
-            (imageName.endsWith('.png') ||
-                imageName.endsWith('.jpg') ||
-                imageName.endsWith('.jpeg') ||
-                imageName.endsWith('.webp') ||
-                imageName.endsWith('.gif'))
-        ? mediaUrl
-        : '';
-    await NotificationSender.toPeople(
-      employeeIds: recipients,
-      title: title,
-      message: body,
-      type: 'chat',
-      image: image,
-      except: me,
-      roomId: room.id,
-    );
   }
 
   void _markRead(ChatRoom room) {

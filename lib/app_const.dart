@@ -21,7 +21,7 @@ abstract final class AppConst {
   static String get installedVersion => '$appversion.$buildNumber';
 
   /// Desktop software version for this build.
-  static String installedSoftwareVersion = '1.0.0';
+  static String installedSoftwareVersion = '1.0.3';
 
   /// True when the studio has set a version and this build is not that version
   static bool get needsUpdate => versionDiffers(requiredVersion);

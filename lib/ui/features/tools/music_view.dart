@@ -340,6 +340,20 @@ class _MusicViewState extends State<MusicView> {
         child: Text(label, style: AlphaType.body(13)),
       );
 
+  Widget _dragSong(int index) => ReorderableDragStartListener(
+    index: index,
+    child: const Tooltip(
+      message: 'Drag to move',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.grab,
+        child: Padding(
+          padding: EdgeInsets.all(8),
+          child: Icon(Icons.swap_vert, color: AlphaColors.mute),
+        ),
+      ),
+    ),
+  );
+
   Future<void> _upload() async {
     try {
       final picked = await FilePicker.pickFiles(
@@ -653,19 +667,7 @@ class _MusicViewState extends State<MusicView> {
                   itemBuilder: (context, i) => Row(
                     key: ValueKey(songs[i].id),
                     children: [
-                      ReorderableDragStartListener(
-                        index: i,
-                        child: const MouseRegion(
-                          cursor: SystemMouseCursors.grab,
-                          child: Padding(
-                            padding: EdgeInsets.all(8),
-                            child: Icon(
-                              Icons.drag_indicator,
-                              color: AlphaColors.mute,
-                            ),
-                          ),
-                        ),
-                      ),
+                      _dragSong(i),
                       Expanded(
                         child: _songRow(songs[i], ids, playlist: playlist),
                       ),
@@ -913,27 +915,32 @@ class _MusicViewState extends State<MusicView> {
                 ),
                 const SizedBox(width: 20),
               ],
-              if (music.isHost) ...[
-                ToolButton(
-                  label: 'Close room',
-                  primary: false,
-                  onTap: () async {
-                    final yes = await confirmTool(
-                      context,
-                      title: 'Close room?',
-                      text: 'Music will stop for everyone in this room.',
-                      action: 'Close room',
-                    );
-                    if (yes) await music.closeRoom();
-                  },
-                ),
-                const SizedBox(width: 8),
-              ],
-              ToolButton(
-                label: 'Leave',
-                icon: Icons.logout,
-                primary: false,
-                onTap: music.leaveRoom,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (music.isHost)
+                    ToolButton(
+                      label: 'Close room',
+                      primary: false,
+                      onTap: () async {
+                        final yes = await confirmTool(
+                          context,
+                          title: 'Close room?',
+                          text: 'Music will stop for everyone in this room.',
+                          action: 'Close room',
+                        );
+                        if (yes) await music.closeRoom();
+                      },
+                    ),
+                  ToolButton(
+                    label: 'Leave',
+                    icon: Icons.logout,
+                    primary: false,
+                    onTap: music.leaveRoom,
+                  ),
+                ],
               ),
             ],
           ),
@@ -1031,6 +1038,32 @@ class _MusicViewState extends State<MusicView> {
                             ? const ToolEmpty(
                                 icon: Icons.queue_music,
                                 text: 'Nothing else in the queue.',
+                              )
+                            : music.isHost
+                            ? ReorderableListView.builder(
+                                buildDefaultDragHandles: false,
+                                itemCount: upcoming.length,
+                                onReorderItem: (from, to) {
+                                  final current = room.playback.songId;
+                                  final at = queue.indexOf(current);
+                                  final head = at < 0
+                                      ? const <String>[]
+                                      : queue.sublist(0, at + 1);
+                                  final moved = [
+                                    for (final song in upcoming) song.id,
+                                  ];
+                                  moved.insert(to, moved.removeAt(from));
+                                  music.saveRoomQueue([...head, ...moved]);
+                                },
+                                itemBuilder: (context, i) => Row(
+                                  key: ValueKey(upcoming[i].id),
+                                  children: [
+                                    _dragSong(i),
+                                    Expanded(
+                                      child: _songRow(upcoming[i], queue),
+                                    ),
+                                  ],
+                                ),
                               )
                             : ListView.builder(
                                 itemCount: upcoming.length,

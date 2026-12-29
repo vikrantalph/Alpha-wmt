@@ -199,10 +199,16 @@ Future<String?> askToolName(
   required String hint,
   required String action,
   String initial = '',
+  int maxLength = 50,
 }) => showDialog<String>(
   context: context,
-  builder: (_) =>
-      _NameDialog(title: title, hint: hint, action: action, initial: initial),
+  builder: (_) => _NameDialog(
+    title: title,
+    hint: hint,
+    action: action,
+    initial: initial,
+    maxLength: maxLength,
+  ),
 );
 
 class _NameDialog extends StatefulWidget {
@@ -211,9 +217,11 @@ class _NameDialog extends StatefulWidget {
     required this.hint,
     required this.action,
     required this.initial,
+    required this.maxLength,
   });
 
   final String title, hint, action, initial;
+  final int maxLength;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
@@ -251,7 +259,7 @@ class _NameDialogState extends State<_NameDialog> {
       child: TextField(
         controller: _name,
         autofocus: true,
-        maxLength: 50,
+        maxLength: widget.maxLength,
         onChanged: (_) => setState(() {}),
         onSubmitted: (_) => _done(),
         decoration: InputDecoration(hintText: widget.hint, counterText: ''),

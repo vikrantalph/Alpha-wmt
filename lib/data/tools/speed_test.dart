@@ -105,6 +105,25 @@ class SpeedTest {
 
   Uri _down(int bytes) => Uri.parse('$base/__down?bytes=$bytes');
 
+  /// Cloudflare treats large downloads without these as anonymous traffic
+  /// and answers 429.
+  void _identify(HttpClientRequest request) {
+    request.headers.set(HttpHeaders.refererHeader, '$base/');
+    request.headers.set('Origin', base);
+  }
+
+  Future<HttpClientRequest> _get(HttpClient client, Uri url) async {
+    final request = await client.getUrl(url);
+    _identify(request);
+    return request;
+  }
+
+  Future<HttpClientRequest> _post(HttpClient client, Uri url) async {
+    final request = await client.postUrl(url);
+    _identify(request);
+    return request;
+  }
+
   Future<SpeedResult> run(
     void Function(SpeedPhase phase, double value) onReading,
   ) async {
@@ -140,7 +159,7 @@ class SpeedTest {
     // The first request opens the connection and is left out.
     for (var i = 0; i < 7; i++) {
       final watch = Stopwatch()..start();
-      final request = await client.getUrl(_down(0));
+      final request = await _get(client, _down(0));
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
@@ -205,7 +224,7 @@ class SpeedTest {
 
   Future<void> _download(HttpClient client, _Meter meter) async {
     while (!meter.stopped) {
-      final request = await client.getUrl(_down(25000000));
+      final request = await _get(client, _down(25000000));
       final response = await request.close();
       if (response.statusCode != 200) {
         throw HttpException('Speed server answered ${response.statusCode}');
@@ -230,7 +249,7 @@ class SpeedTest {
     var size = 128 * 1024;
     while (!meter.stopped) {
       final watch = Stopwatch()..start();
-      final request = await client.postUrl(Uri.parse('$base/__up'));
+      final request = await _post(client, Uri.parse('$base/__up'));
       request.headers.contentType = ContentType.binary;
       request.contentLength = size;
       request.add(Uint8List.sublistView(_payload, 0, size));

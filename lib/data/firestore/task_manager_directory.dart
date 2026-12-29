@@ -29,6 +29,70 @@ TaskManagerStage taskManagerStageOf(Object? raw) {
   return TaskManagerStage.clientServicing;
 }
 
+/// Where a project task sits on today's Tasks page for one person.
+enum ProjectDailyBucket { ongoing, pending, done }
+
+/// Forward moves finish that person's work. A move back keeps the task
+/// pending for the person who sent it, and ongoing for the team that has it.
+ProjectDailyBucket projectDailyBucket({
+  required bool delivered,
+  required bool current,
+  required bool assigned,
+  required TaskManagerStage stage,
+  required Iterable<TaskManagerStage> historyStages,
+}) {
+  if (delivered) return ProjectDailyBucket.done;
+  if (current || !assigned) return ProjectDailyBucket.ongoing;
+  final sentBack = historyStages.any((item) => stage.index < item.index);
+  if (sentBack) return ProjectDailyBucket.pending;
+  return ProjectDailyBucket.done;
+}
+
+bool _sameDay(DateTime left, DateTime right) =>
+    left.year == right.year && left.month == right.month && left.day == right.day;
+
+bool _historyBelongsToItem(TaskManagerHistory entry, TaskManagerItem item) {
+  if (entry.projectTaskId.isNotEmpty && item.projectTaskId.isNotEmpty) {
+    if (entry.projectTaskId != item.projectTaskId) return false;
+  } else if (entry.projectTask.trim().toLowerCase() !=
+          item.projectTask.trim().toLowerCase() ||
+      entry.project.trim().toLowerCase() != item.project.trim().toLowerCase()) {
+    return false;
+  }
+  return entry.taskTitle.trim().toLowerCase() == item.title.trim().toLowerCase();
+}
+
+/// When this task last moved to Delivered, if that move was recorded.
+DateTime? taskDeliveredAt(
+  TaskManagerItem item,
+  Iterable<TaskManagerHistory> history,
+) {
+  DateTime? latest;
+  for (final entry in history) {
+    if (entry.action != 'moved' || entry.toStage != TaskManagerStage.delivery) {
+      continue;
+    }
+    if (!_historyBelongsToItem(entry, item) || entry.createdAt == null) continue;
+    if (latest == null || entry.createdAt!.isAfter(latest)) {
+      latest = entry.createdAt;
+    }
+  }
+  return latest;
+}
+
+/// Delivered tasks stay on today's list only when they were delivered today.
+bool taskDeliveredToday({
+  required TaskManagerItem item,
+  required Iterable<TaskManagerHistory> history,
+  required DateTime today,
+  required bool datesIncludeToday,
+}) {
+  if (item.columns.first != TaskManagerStage.delivery) return false;
+  final deliveredAt = taskDeliveredAt(item, history);
+  if (deliveredAt != null) return _sameDay(deliveredAt, today);
+  return datesIncludeToday;
+}
+
 /// An image, audio file, or other file attached to a note.
 class TaskManagerNoteFile {
   const TaskManagerNoteFile({
@@ -501,6 +565,20 @@ abstract final class TaskManagerDirectory {
     return [
       if (raw is List)
         for (final item in raw) ?TaskManagerItem.fromMap(item),
+    ];
+  }
+
+  static Future<List<TaskManagerHistory>> loadAllHistory() async {
+    DocumentSnapshot<Map<String, dynamic>> snapshot;
+    try {
+      snapshot = await _projects.get(const GetOptions(source: Source.server));
+    } on Object {
+      snapshot = await _projects.get(const GetOptions(source: Source.cache));
+    }
+    final raw = snapshot.data()?['task_manager_history'];
+    return [
+      if (raw is List)
+        for (final item in raw) ?TaskManagerHistory.fromMap(item),
     ];
   }
 

@@ -6,6 +6,7 @@ import '../../app_const.dart';
 import '../../data/api/studio_api.dart';
 import '../../data/chat/chat_directory.dart';
 import '../../data/music/music_controller.dart';
+import '../../data/youtube/youtube_controller.dart';
 import '../../data/firestore/activity_log.dart';
 import '../../data/firestore/office_directory.dart';
 import '../../data/firestore/task_directory.dart';
@@ -42,6 +43,9 @@ class SessionController extends ChangeNotifier {
 
   /// Desktop music, kept here so it plays across tabs.
   MusicController? music;
+
+  /// Shared YouTube links, kept with the session.
+  YoutubeController? videos;
 
   static const mockLocationMessage =
       'Mock location detected. Blocked for 10 days or please contact to HR department.';
@@ -496,7 +500,9 @@ class SessionController extends ChangeNotifier {
     current?.dispose();
     chat = ChatDirectory(meId: id, meName: account.name)..start();
     music?.dispose();
+    videos?.dispose();
     music = MusicController(meId: id, myName: account.name);
+    videos = YoutubeController(meId: id, myName: account.name);
     notifyListeners();
   }
 
@@ -505,6 +511,8 @@ class SessionController extends ChangeNotifier {
     chat = null;
     music?.dispose();
     music = null;
+    videos?.dispose();
+    videos = null;
   }
 
   Future<void> signOut() async {

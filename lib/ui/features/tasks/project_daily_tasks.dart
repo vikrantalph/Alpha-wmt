@@ -1,5 +1,7 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app_const.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/project_directory.dart';
 import '../../../data/firestore/project_task_directory.dart';
@@ -17,7 +19,7 @@ class _ProjectDailyItem {
     required this.title,
     required this.detail,
     required this.taskName,
-    required this.done,
+    required this.bucket,
     this.boardItem,
     this.personId = '',
     this.personName = '',
@@ -33,8 +35,11 @@ class _ProjectDailyItem {
   final String title;
   final String detail;
   final String taskName;
-  final bool done;
+  final ProjectDailyBucket bucket;
   final TaskManagerItem? boardItem;
+
+  bool get done => bucket == ProjectDailyBucket.done;
+  bool get pending => bucket == ProjectDailyBucket.pending;
 }
 
 /// Project tasks and task board tasks assigned to the signed-in person for
@@ -43,15 +48,17 @@ class ProjectDailyTasks extends StatefulWidget {
   const ProjectDailyTasks({super.key});
 
   @override
-  State<ProjectDailyTasks> createState() => _ProjectDailyTasksState();
+  State<ProjectDailyTasks> createState() => ProjectDailyTasksState();
 }
 
-class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
+class ProjectDailyTasksState extends State<ProjectDailyTasks> {
   List<_ProjectDailyItem> _items = const [];
   bool _loaded = false;
   bool _admin = false;
-  bool _teamLead = false;
-  bool _showDone = false;
+  bool _canSeeTeam = false;
+  bool _csTeam = false;
+  bool _leadTeam = false;
+  ProjectDailyBucket? _bucket;
   bool _showTeam = false;
 
   @override
@@ -76,7 +83,9 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
     final access = ProjectAccess(session);
     final me = access.employeeId;
     _admin = access.isAdmin;
-    _teamLead = !_admin && session.isCare;
+    _csTeam = !_admin && AppConst.isClientServicing(session.department);
+    _leadTeam = !_admin && session.isCare && !_csTeam;
+    _canSeeTeam = _csTeam || _leadTeam;
     if (me.isEmpty) {
       setState(() => _loaded = true);
       return;
@@ -86,23 +95,25 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
         ProjectDirectory.loadProjects(),
         ProjectTaskDirectory.loadAll(),
         TaskManagerDirectory.loadAll(),
-        if (_teamLead) OfficeDirectory.people(),
+        TaskManagerDirectory.loadAllHistory(),
+        if (_canSeeTeam) OfficeDirectory.people(),
       ]);
       final projects = results[0] as List<ProjectRecord>;
       final projectTasks = results[1] as List<ProjectTask>;
       final boardItems = results[2] as List<TaskManagerItem>;
-      final people = _teamLead
-          ? (results[3] as List<OfficePerson>? ?? const <OfficePerson>[])
+      final history = results[3] as List<TaskManagerHistory>;
+      final people = _canSeeTeam
+          ? (results[4] as List<OfficePerson>? ?? const <OfficePerson>[])
           : const <OfficePerson>[];
       final departments = {
         for (final name in session.careDepartmentNames)
           name.trim().toLowerCase(),
       };
       final teamIds = {
-        if (_teamLead)
+        if (_leadTeam)
           for (final person in people)
-            if (departments.contains(person.department.trim().toLowerCase()) &&
-                !_sameId(person.employeeId, me))
+            if (!_sameId(person.employeeId, me) &&
+                departments.contains(person.department.trim().toLowerCase()))
               person.employeeId.trim().toUpperCase(),
       };
       final teamNames = {
@@ -130,7 +141,9 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
       for (final task in projectTasks) {
         final project = projectOf(task);
         if (project == null || !access.canSeeTask(project, task)) continue;
-        if (!_includesToday(task.startDate, task.endDate)) continue;
+        final handled = _csTeam && access.handles(project);
+        final taskToday = _includesToday(task.startDate, task.endDate);
+        if (!handled && !taskToday) continue;
 
         final assigned = [
           for (final item in boardItems)
@@ -139,10 +152,17 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
         for (final item in assigned) {
           final start = item.startDate;
           final end = item.endDate;
-          if (start != null && end != null && !_includesToday(start, end)) {
-            continue;
-          }
+          final itemToday =
+              start == null || end == null || _includesToday(start, end);
           final delivered = item.columns.first == TaskManagerStage.delivery;
+          final deliveredToday = taskDeliveredToday(
+            item: item,
+            history: history,
+            today: DateTime.now(),
+            datesIncludeToday: itemToday,
+          );
+          if (delivered && !deliveredToday) continue;
+          if (!delivered && !handled && !itemToday) continue;
           final known = <String, ProjectTeamMember>{};
           for (final people in [
             item.tagged,
@@ -155,14 +175,18 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
             }
           }
 
+          final todayItem = delivered ? deliveredToday : taskToday && itemToday;
           final subjects = <String>[
-            if (_admin) ...known.keys,
-            if (!_admin) me,
-            if (_teamLead)
+            if (_admin && todayItem) ...known.keys,
+            if (!_admin && todayItem) me,
+            if (_leadTeam && todayItem)
               for (final id in known.keys)
                 if (teamIds.contains(id)) id,
+            if (handled) ...known.keys,
           ];
-          if (_admin && known.isEmpty) subjects.add('');
+          if (((_admin && todayItem) || handled) && known.isEmpty) {
+            subjects.add('');
+          }
 
           for (final id in subjects.toSet()) {
             final current = id.isEmpty || assignedTo(item.tagged, id);
@@ -184,7 +208,16 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
                   taskManagerStageLabel(item.columns.first),
                   if (item.priority.isNotEmpty) '${item.priority} priority',
                 ].join(' · '),
-                done: delivered || (id.isNotEmpty && !current),
+                bucket: projectDailyBucket(
+                  delivered: delivered,
+                  current: current,
+                  assigned: id.isNotEmpty,
+                  stage: item.columns.first,
+                  historyStages: [
+                    for (final entry in item.assignmentHistory.entries)
+                      if (id.isEmpty || assignedTo(entry.value, id)) entry.key,
+                  ],
+                ),
                 boardItem: item,
                 personId: id,
                 personName: id.isEmpty
@@ -192,7 +225,7 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
                     : person == null
                     ? (teamNames[id] ?? id)
                     : nameOf(person),
-                viewOnly: _teamLead && id != me,
+                viewOnly: (_leadTeam || _csTeam) && id != me,
               ),
             );
           }
@@ -207,6 +240,98 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
       if (!mounted) return;
       setState(() => _loaded = true);
     }
+  }
+
+  List<_ProjectDailyItem> get _visible => [
+    for (final item in _items)
+      if ((_bucket == null || item.bucket == _bucket) && _inScope(item)) item,
+  ];
+
+  String get _filterLabel {
+    final scope = !_canSeeTeam
+        ? (_admin ? 'Studio' : '')
+        : _showTeam
+        ? (_csTeam ? 'Project' : 'Team')
+        : 'Personal';
+    final bucket = _bucket == null ? 'All' : _bucketName(_bucket!);
+    return [if (scope.isNotEmpty) scope, bucket].join(' · ');
+  }
+
+  String _copyText() {
+    final now = DateTime.now();
+    final lines = <String>[
+      'Tasks for ${now.day} ${monthShort(now)} ${now.year}',
+      'Filter: $_filterLabel',
+      '',
+    ];
+    final visible = _visible;
+    if (visible.isEmpty) {
+      lines.add('No tasks in this filter.');
+      return lines.join('\n');
+    }
+
+    String compact(String value) =>
+        value.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    String priorityMark(String priority) => switch (priority.trim().toLowerCase()) {
+      'high' => ' (1)',
+      'medium' => ' (2)',
+      'low' => ' (3)',
+      _ => '',
+    };
+
+    void addItems(List<_ProjectDailyItem> items, {String indent = ''}) {
+      final buckets = _bucket == null
+          ? ProjectDailyBucket.values
+          : <ProjectDailyBucket>[_bucket!];
+      for (final bucket in buckets) {
+        for (final item in items) {
+          if (item.bucket != bucket) continue;
+          final heading = compact(item.taskName);
+          final title = compact(item.title);
+          final status = _bucketName(item.bucket).toLowerCase();
+          final priority = item.boardItem?.priority ?? '';
+          lines.add(
+            '$indent$heading - $title - $status${priorityMark(priority)}',
+          );
+        }
+      }
+    }
+
+    if (_admin || ((_csTeam || _leadTeam) && _showTeam)) {
+      for (final person in _peopleGroups(visible)) {
+        lines.add(person.name);
+        addItems(person.items, indent: '  ');
+        lines.add('');
+      }
+    } else {
+      addItems(visible);
+    }
+    while (lines.isNotEmpty && lines.last.isEmpty) {
+      lines.removeLast();
+    }
+    return lines.join('\n');
+  }
+
+  /// Copies the tasks that match the filters currently on screen.
+  Future<void> copyVisible() async {
+    if (!_loaded) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AlphaColors.ink,
+          content: Text('Tasks are still loading.', style: AlphaType.body(14)),
+        ),
+      );
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: _copyText()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AlphaColors.ink,
+        content: Text('Copied.', style: AlphaType.body(14)),
+      ),
+    );
   }
 
   Future<void> _open(_ProjectDailyItem item) async {
@@ -231,15 +356,7 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
         ),
       );
     }
-    final visible = [
-      for (final item in _items)
-        if (item.done == _showDone &&
-            (!_teamLead ||
-                (_showTeam
-                    ? item.personId != _selfId
-                    : item.personId == _selfId)))
-          item,
-    ];
+    final visible = _visible;
     if (_items.isEmpty) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -256,8 +373,10 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
           Row(
             children: [
               Text(
-                _admin || (_teamLead && _showTeam)
-                    ? (_teamLead
+                _admin || (_canSeeTeam && _showTeam)
+                    ? (_csTeam
+                          ? 'PROJECTS YOU HANDLE'
+                          : _canSeeTeam
                           ? 'TEAM PROJECT TASKS FOR TODAY'
                           : 'ALL PROJECT TASKS FOR TODAY')
                     : 'PROJECT TASKS FOR TODAY',
@@ -284,7 +403,7 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
           const SizedBox(height: 10),
           if (visible.isEmpty)
             _empty()
-          else if (_admin || (_teamLead && _showTeam))
+          else if (_admin || ((_csTeam || _leadTeam) && _showTeam))
             for (final person in _peopleGroups(visible)) ...[
               Padding(
                 padding: const EdgeInsets.only(top: 8, bottom: 10),
@@ -330,15 +449,27 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
 
   String get _selfId => ProjectAccess(SessionScope.of(context)).employeeId;
 
+  bool _inScope(_ProjectDailyItem item) {
+    if (!_canSeeTeam) return true;
+    if (!_showTeam) return item.personId == _selfId;
+    if (_csTeam) return _sameId(item.project.handledById, _selfId);
+    return item.personId != _selfId;
+  }
+
   Widget _filters() {
     final scoped = [
       for (final item in _items)
-        if (!_teamLead ||
-            (_showTeam ? item.personId != _selfId : item.personId == _selfId))
-          item,
+        if (_inScope(item)) item,
     ];
-    final ongoingCount = scoped.where((item) => !item.done).length;
-    final doneCount = scoped.where((item) => item.done).length;
+    final ongoingCount = scoped
+        .where((item) => item.bucket == ProjectDailyBucket.ongoing)
+        .length;
+    final pendingCount = scoped
+        .where((item) => item.bucket == ProjectDailyBucket.pending)
+        .length;
+    final doneCount = scoped
+        .where((item) => item.bucket == ProjectDailyBucket.done)
+        .length;
 
     Widget chip(String label, bool selected, VoidCallback onTap) {
       return Material(
@@ -373,20 +504,34 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (_teamLead) ...[
+        if (_canSeeTeam) ...[
           chip('Personal', !_showTeam, () => setState(() => _showTeam = false)),
-          chip('Team', _showTeam, () => setState(() => _showTeam = true)),
+          chip(
+            _csTeam ? 'Project' : 'Team',
+            _showTeam,
+            () => setState(() => _showTeam = true),
+          ),
           Container(width: 1, height: 24, color: AlphaColors.line),
         ],
         chip(
+          'All (${scoped.length})',
+          _bucket == null,
+          () => setState(() => _bucket = null),
+        ),
+        chip(
           'Ongoing ($ongoingCount)',
-          !_showDone,
-          () => setState(() => _showDone = false),
+          _bucket == ProjectDailyBucket.ongoing,
+          () => setState(() => _bucket = ProjectDailyBucket.ongoing),
+        ),
+        chip(
+          'Pending ($pendingCount)',
+          _bucket == ProjectDailyBucket.pending,
+          () => setState(() => _bucket = ProjectDailyBucket.pending),
         ),
         chip(
           'Done ($doneCount)',
-          _showDone,
-          () => setState(() => _showDone = true),
+          _bucket == ProjectDailyBucket.done,
+          () => setState(() => _bucket = ProjectDailyBucket.done),
         ),
       ],
     );
@@ -406,16 +551,32 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
           const Icon(Icons.folder_outlined, size: 28, color: AlphaColors.mute),
           const SizedBox(height: 12),
           Text(
-            _showDone
-                ? 'No done project tasks for today.'
-                : 'No ongoing project tasks for today.',
+            _csTeam && _showTeam
+                ? 'No tasks on projects you handle.'
+                : switch (_bucket) {
+                    null => 'No project tasks for today.',
+                    ProjectDailyBucket.done =>
+                      'No done project tasks for today.',
+                    ProjectDailyBucket.pending =>
+                      'No pending project tasks for today.',
+                    ProjectDailyBucket.ongoing =>
+                      'No ongoing project tasks for today.',
+                  },
             style: AlphaType.body(16, weight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
           Text(
-            _showDone
-                ? 'Tasks moved on to the next department appear here.'
-                : 'Project tasks assigned for today appear here.',
+            _csTeam && _showTeam
+                ? 'Work on projects you handle appears here, with who is doing each task.'
+                : switch (_bucket) {
+                    null => 'Project tasks assigned for today appear here.',
+                    ProjectDailyBucket.done =>
+                      'Tasks moved on to the next department appear here.',
+                    ProjectDailyBucket.pending =>
+                      'Tasks moved back to an earlier department appear here.',
+                    ProjectDailyBucket.ongoing =>
+                      'Project tasks assigned for today appear here.',
+                  },
             textAlign: TextAlign.center,
             style: AlphaType.body(13, color: AlphaColors.mute),
           ),
@@ -455,6 +616,12 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
         ),
     ];
   }
+
+  String _bucketName(ProjectDailyBucket bucket) => switch (bucket) {
+    ProjectDailyBucket.ongoing => 'Ongoing',
+    ProjectDailyBucket.pending => 'Pending',
+    ProjectDailyBucket.done => 'Done',
+  };
 
   Widget _taskGrid(List<_ProjectDailyItem> items) {
     return LayoutBuilder(
@@ -592,7 +759,7 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
           ),
           const SizedBox(height: 14),
           Text(
-            '${_admin ? 'TASKS' : 'YOUR TASKS'}  ${group.length}',
+            '${_admin || (_csTeam && _showTeam) ? 'TASKS' : 'YOUR TASKS'}  ${group.length}',
             style: AlphaType.mark(10, color: AlphaColors.mute, tracking: 1.4),
           ),
           const SizedBox(height: 8),
@@ -634,6 +801,8 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
                       ? Icons.folder_outlined
                       : item.done
                       ? Icons.check
+                      : item.pending
+                      ? Icons.replay
                       : Icons.task_alt,
                   size: 18,
                   color: item.done ? AlphaColors.black : AlphaColors.white,
@@ -655,12 +824,14 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
                     const SizedBox(height: 4),
                     Text(
                       [
+                        _bucketName(item.bucket),
                         if (item.boardItem != null)
                           taskManagerStageLabel(item.boardItem!.columns.first),
                         if (item.boardItem != null &&
                             item.boardItem!.priority.isNotEmpty)
                           '${item.boardItem!.priority} priority',
-                        if (_admin && item.boardItem != null)
+                        if ((_admin || (_csTeam && _showTeam)) &&
+                            item.boardItem != null)
                           item.boardItem!.tagged.isEmpty
                               ? 'Unassigned'
                               : item.boardItem!.tagged
@@ -678,6 +849,23 @@ class _ProjectDailyTasksState extends State<ProjectDailyTasks> {
                 ),
               ),
               const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: item.done ? AlphaColors.white : AlphaColors.ink,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AlphaColors.line),
+                ),
+                child: Text(
+                  _bucketName(item.bucket),
+                  style: AlphaType.body(
+                    11,
+                    weight: FontWeight.w700,
+                    color: item.done ? AlphaColors.black : AlphaColors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
               const Icon(
                 Icons.chevron_right,
                 size: 18,

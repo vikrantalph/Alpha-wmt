@@ -105,6 +105,7 @@ Future<bool> showAssignTaskSheet(
 }
 
 class _AdminTasksViewState extends State<AdminTasksView> {
+  final _dailyTasks = GlobalKey<ProjectDailyTasksState>();
   List<OfficePerson> _people = const [];
   List<OfficeTask> _tasks = const [];
   _TaskFilter _filter = _TaskFilter.all;
@@ -737,6 +738,11 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                       ],
                     ),
                   ),
+                  IconButton(
+                    tooltip: 'Copy tasks',
+                    onPressed: () => _dailyTasks.currentState?.copyVisible(),
+                    icon: const Icon(Icons.copy, color: AlphaColors.white),
+                  ),
                 ],
               ),
             ),
@@ -749,7 +755,7 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 120),
-                  children: const [ProjectDailyTasks()],
+                  children: [ProjectDailyTasks(key: _dailyTasks)],
                 ),
               ),
             ),

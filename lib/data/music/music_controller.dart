@@ -12,7 +12,7 @@ import 'song_cache.dart';
 
 enum MusicRepeat { off, all, one }
 
-enum ToolsPage { home, speed, music }
+enum ToolsPage { home, speed, music, video }
 
 const maxSongBytes = 30 * 1024 * 1024;
 
@@ -74,6 +74,7 @@ class MusicController extends ChangeNotifier {
   MusicRepeat repeat = MusicRepeat.off;
 
   String? _roomId;
+  bool _leaving = false;
   int _joinedAt = 0;
   bool _entering = false;
   RoomPlayback? _applied;
@@ -703,10 +704,13 @@ class MusicController extends ChangeNotifier {
 
   Future<void> _rejoin() async {
     final id = _roomId;
-    if (id == null || room == null || !_online || _rejoining) return;
+    if (id == null || room == null || !_online || _rejoining || _leaving) {
+      return;
+    }
     _rejoining = true;
     try {
       await _backend!.enterRoom(id, _presence);
+      if (_leaving || _roomId != id) await _backend!.leaveRoom(id, me);
     } on Object catch (cause) {
       debugPrint('Could not rejoin the room: $cause');
     } finally {
@@ -882,31 +886,55 @@ class MusicController extends ChangeNotifier {
     );
   }
 
+  /// Saves a new order for the room queue. The host uses this after a drag.
+  Future<void> saveRoomQueue(List<String> queue) async {
+    if (!isHost || _roomId == null) return;
+    await _guard(
+      'The room was not updated.',
+      () => _backend!.setQueue(_roomId!, queue),
+    );
+  }
+
   Future<void> leaveRoom() async {
     final id = _roomId;
     final here = room;
-    if (id == null) return;
+    if (id == null || _leaving) return;
     final backend = _backend!;
+    _leaving = true;
     _exitRoom();
-    await _quietly(() async {
-      if (here != null) {
-        final others = here.active(now).where((m) => m.id != me);
-        if (others.isEmpty) {
-          // The last person out deletes the room.
-          await backend.closeRoom(id, me);
-          return;
+    try {
+      await _quietly(() async {
+        try {
+          final others = [
+            for (final member in here?.active(now) ?? const <RoomMember>[])
+              if (member.id != me) member,
+          ];
+          if (here == null || others.isEmpty) {
+            // The last person out deletes the room.
+            await backend.closeRoom(id, me);
+            return;
+          }
+          if (here.hostId == me) await backend.setHost(id, others.first.id);
+          await backend.leaveRoom(id, me);
+        } on Object {
+          await backend.leaveRoom(id, me);
         }
-        if (here.hostId == me) await backend.setHost(id, others.first.id);
-      }
-      await backend.leaveRoom(id, me);
-    });
+      });
+    } finally {
+      _leaving = false;
+    }
   }
 
   Future<void> closeRoom() async {
     final id = _roomId;
-    if (id == null || !isHost) return;
+    if (id == null || !isHost || _leaving) return;
+    _leaving = true;
     _exitRoom();
-    await _quietly(() => _backend!.closeRoom(id, me));
+    try {
+      await _quietly(() => _backend!.closeRoom(id, me));
+    } finally {
+      _leaving = false;
+    }
   }
 
   Future<void> _quietly(Future<void> Function() action) async {
@@ -925,6 +953,7 @@ class MusicController extends ChangeNotifier {
     _handover?.cancel();
     _handover = null;
     unawaited(_silence());
+    _changed();
   }
 
   @override

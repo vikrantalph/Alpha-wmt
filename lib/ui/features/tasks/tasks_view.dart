@@ -72,6 +72,7 @@ class _TasksViewState extends State<TasksView> {
   /// Tasks this person gave to someone else.
   List<OfficeTask> _given = const [];
   bool _showClosedGiven = false;
+  final _dailyTasks = GlobalKey<ProjectDailyTasksState>();
 
   @override
   void initState() {
@@ -121,7 +122,9 @@ class _TasksViewState extends State<TasksView> {
                   color: AlphaColors.black,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(24, 12, 24, 14),
-                    child: const _TasksHeader(),
+                    child: _TasksHeader(
+                      onCopy: () => _dailyTasks.currentState?.copyVisible(),
+                    ),
                   ),
                 ),
                 Expanded(
@@ -134,7 +137,7 @@ class _TasksViewState extends State<TasksView> {
                       padding: const EdgeInsets.fromLTRB(24, 16, 24, 96),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [const ProjectDailyTasks()],
+                        children: [ProjectDailyTasks(key: _dailyTasks)],
                       ),
                     ),
                   ),
@@ -196,7 +199,9 @@ class _MockBlockedTasks extends StatelessWidget {
 }
 
 class _TasksHeader extends StatelessWidget {
-  const _TasksHeader();
+  const _TasksHeader({required this.onCopy});
+
+  final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
@@ -216,6 +221,11 @@ class _TasksHeader extends StatelessWidget {
               Text('Tasks', style: AlphaType.display(44)),
             ],
           ),
+        ),
+        IconButton(
+          tooltip: 'Copy tasks',
+          onPressed: onCopy,
+          icon: const Icon(Icons.copy, color: AlphaColors.white),
         ),
       ],
     );

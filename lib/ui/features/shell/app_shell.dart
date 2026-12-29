@@ -180,9 +180,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return switch (session.tab) {
       StudioTab.chat => _chatPage(),
       StudioTab.ai => _desktop ? const AlphaAiView() : const SizedBox.shrink(),
-      StudioTab.tools => _desktop && session.music != null
-          ? ToolsView(music: session.music!, isAdmin: session.isAdmin)
-          : const SizedBox.shrink(),
+      StudioTab.tools =>
+        _desktop && session.music != null && session.videos != null
+            ? ToolsView(
+                music: session.music!,
+                videos: session.videos!,
+                isAdmin: session.isAdmin,
+              )
+            : const SizedBox.shrink(),
       StudioTab.activity => const ActivityView(),
       StudioTab.rating =>
         session.isAdmin ? const AdminRatingsPage() : const RatingView(),
@@ -259,6 +264,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             ],
           );
         }
+
         if (!wide) {
           return Scaffold(
             backgroundColor: AlphaColors.black,

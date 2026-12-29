@@ -7,7 +7,11 @@ import 'package:alpha_wmt/data/music/music_controller.dart';
 import 'package:alpha_wmt/data/music/song_cache.dart';
 import 'package:alpha_wmt/ui/core/alpha_theme.dart';
 import 'package:alpha_wmt/ui/features/tools/music_bar.dart';
+import 'package:alpha_wmt/data/youtube/youtube_controller.dart';
 import 'package:alpha_wmt/ui/features/tools/tools_view.dart';
+
+import 'youtube_fakes.dart';
+
 import 'package:alpha_wmt/domain/models/music.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -397,13 +401,20 @@ void main() {
       engine: FakeEngine.new,
       cache: SongCache(folder: () async => throw const FileSystemException()),
     );
+    final videos = YoutubeController(
+      meId: 'A',
+      myName: 'Asha',
+      backend: FakeYoutubeBackend.new,
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAlphaTheme(),
         home: Scaffold(
           body: Column(
             children: [
-              Expanded(child: ToolsView(music: music, isAdmin: false)),
+              Expanded(
+                child: ToolsView(music: music, videos: videos, isAdmin: false),
+              ),
               MusicBar(music: music, onOpen: () {}),
             ],
           ),
@@ -440,6 +451,14 @@ void main() {
     expect(backend.playlists.values.single.name, 'Focus');
     expect(find.byTooltip('Rename'), findsOneWidget);
     expect(find.byTooltip('Delete playlist'), findsOneWidget);
+    await tester.tap(find.text('Add songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Song 1'));
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Song 2'));
+    await tester.pump();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Drag to move'), findsNWidgets(2));
 
     await tester.tap(find.text('Rooms'));
     await tester.pump();
@@ -455,6 +474,19 @@ void main() {
     await tester.tap(find.text('Up next · 1'));
     await tester.pumpAndSettle();
     expect(find.text('Song 2'), findsOneWidget);
+    expect(find.byTooltip('Drag to move'), findsOneWidget);
+    await tester.tap(find.text('Leave'));
+    await tester.pumpAndSettle();
+    expect(music.inRoom, isFalse);
+    expect(find.text('Leave'), findsNothing);
+
+    await tester.tap(find.text('Rooms'));
+    await tester.pump();
+    await tester.tap(find.text('Create room'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(music.inRoom, isTrue);
 
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
@@ -463,6 +495,7 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     music.dispose();
+    videos.dispose();
     await tester.pump();
   });
 }

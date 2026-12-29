@@ -163,13 +163,16 @@ class FirebaseMusicBackend implements MusicBackend {
   @override
   Future<String> createRoom(String name, RoomMember host) async {
     final ref = _rooms.push();
-    await ref.child('members/${host.id}').onDisconnect().remove();
+    final member = ref.child('members/${host.id}');
+    await member.onDisconnect().remove();
     await ref.set({
       'name': name,
       'host': host.id,
       'created_at': ServerValue.timestamp,
       'members': {host.id: _presence(host)},
     });
+    // Writing the room can clear the disconnect hook, so set it again.
+    await member.onDisconnect().remove();
     return ref.key!;
   }
 
@@ -187,7 +190,11 @@ class FirebaseMusicBackend implements MusicBackend {
   @override
   Future<void> leaveRoom(String roomId, String memberId) async {
     final ref = _member(roomId, memberId);
-    await ref.onDisconnect().cancel();
+    try {
+      await ref.onDisconnect().cancel();
+    } on Object catch (cause) {
+      debugPrint('Room disconnect hook was not cleared: $cause');
+    }
     await ref.remove();
   }
 

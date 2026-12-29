@@ -401,8 +401,11 @@ exports.notifyPushOutbox = onDocumentCreated(
 exports.closeEmptyMusicRooms = onSchedule(
   { schedule: 'every 2 hours', region: 'asia-southeast1' },
   async () => {
-    const rooms = getDatabaseWithUrl(chatDatabaseUrl).ref('music/rooms');
-    const closed = await closeEmptyRooms(rooms, Date.now());
-    console.log(`Closed ${closed} empty music room(s)`);
+    const db = getDatabaseWithUrl(chatDatabaseUrl);
+    const musicClosed = await closeEmptyRooms(db.ref('music/rooms'), Date.now());
+    const videoClosed = await closeEmptyRooms(db.ref('video/rooms'), Date.now());
+    console.log(
+      `Closed ${musicClosed} empty music room(s) and ${videoClosed} empty video room(s)`,
+    );
   },
 );

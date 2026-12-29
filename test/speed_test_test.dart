@@ -28,8 +28,11 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final chunk = List.filled(64 * 1024, 1);
+    final seen = <String>{};
     server.listen((request) async {
       try {
+        seen.add(request.headers.value('referer') ?? '');
+        seen.add(request.headers.value('origin') ?? '');
         await request.drain<void>();
         final bytes = int.parse(request.uri.queryParameters['bytes'] ?? '0');
         if (bytes > 0) {
@@ -53,6 +56,8 @@ void main() {
     expect(phases, SpeedPhase.values.toSet());
     expect(result.downloadMbps, greaterThan(0));
     expect(result.uploadMbps, greaterThan(0));
+    expect(seen, contains('http://127.0.0.1:${server.port}/'));
+    expect(seen, contains('http://127.0.0.1:${server.port}'));
 
     final cancelled = make();
     await expectLater(

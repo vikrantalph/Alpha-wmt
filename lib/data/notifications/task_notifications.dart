@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../firestore/project_task_directory.dart';
 import 'agency_push.dart';
 import 'notification_sender.dart';
+import 'task_chat_link.dart';
 
 /// Push notifications for project tasks, sent to the people tagged on them.
 abstract final class TaskNotifications {
@@ -18,6 +19,7 @@ abstract final class TaskNotifications {
     required String title,
     required String message,
     String actorId = '',
+    String link = '',
   }) {
     final ids = <String>{
       for (final person in people)
@@ -31,6 +33,7 @@ abstract final class TaskNotifications {
         message: message,
         type: 'task',
         except: actorId,
+        roomId: link,
       ).catchError((Object error, StackTrace stack) {
         debugPrint('Task notification was not sent: $error\n$stack');
         return 0;
@@ -42,6 +45,7 @@ abstract final class TaskNotifications {
         title: title,
         message: message,
         actorId: actorId,
+        link: link,
       ),
     );
   }
@@ -53,6 +57,7 @@ abstract final class TaskNotifications {
     required String title,
     required String message,
     required String actorId,
+    required String link,
   }) async {
     final event = <String, Object?>{
       'id': DateTime.now().microsecondsSinceEpoch.toString(),
@@ -60,6 +65,7 @@ abstract final class TaskNotifications {
       'actor_id': actorId.trim().toUpperCase(),
       'title': title.trim(),
       'body': message.trim(),
+      if (link.isNotEmpty) 'link': link,
       'at': DateTime.now().toUtc().toIso8601String(),
     };
     try {
@@ -80,6 +86,30 @@ abstract final class TaskNotifications {
     } on Object catch (error, stack) {
       debugPrint('Windows task notification was not saved: $error\n$stack');
     }
+  }
+
+  /// Finds the chat behind a push whose text is [body], for pushes that
+  /// arrive without their link.
+  static Future<String?> linkFor(String employeeId, String body) async {
+    final id = employeeId.trim().toUpperCase();
+    String plain(String value) => value.replaceAll(RegExp(r'\s+'), ' ').trim();
+    try {
+      final raw = (await _events.get()).data()?['events'];
+      if (raw is! List) return null;
+      for (final event in raw.reversed) {
+        if (event is! Map) continue;
+        final link = event['link']?.toString();
+        final recipients = event['recipients'];
+        if (!TaskChatLink.matches(link) || recipients is! List) continue;
+        if (!recipients.any((value) => '$value'.trim().toUpperCase() == id)) {
+          continue;
+        }
+        if (plain('${event['body'] ?? ''}') == plain(body)) return link;
+      }
+    } on Object catch (error) {
+      debugPrint('Task chat link was not found: $error');
+    }
+    return null;
   }
 }
 
@@ -142,6 +172,7 @@ class WindowsTaskAlerts {
             AgencyPush.showText(
               title: title.isEmpty ? 'The Alpha Agency' : title,
               body: body.isEmpty ? title : body,
+              link: event['link']?.toString() ?? '',
             ),
           );
         }

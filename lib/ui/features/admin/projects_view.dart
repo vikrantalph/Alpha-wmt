@@ -534,13 +534,15 @@ class _ProjectDetailState extends State<_ProjectDetail> {
   }
 
   Future<void> _showFiles(ProjectRecord record) {
+    final access = ProjectAccess(SessionScope.of(context));
     return _showDetailDialog(
       context,
       title: 'Related files',
       icon: Icons.attach_file,
       child: RelatedFilesPanel(
         project: record,
-        canAdd: ProjectAccess(SessionScope.of(context)).canEdit(record),
+        addedById: access.employeeId,
+        addedByName: access.employeeName,
         onChanged: (updated) {
           if (!mounted) return;
           setState(() {

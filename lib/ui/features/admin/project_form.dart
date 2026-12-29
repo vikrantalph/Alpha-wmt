@@ -222,6 +222,8 @@ class _ProjectFormPageState extends State<ProjectFormPage> {
             size: file.size,
             label: _savedLabels[file]?.text.trim() ?? file.label,
             note: file.note,
+            addedById: file.addedById,
+            addedByName: file.addedByName,
           ),
       ];
       for (final item in _files) {

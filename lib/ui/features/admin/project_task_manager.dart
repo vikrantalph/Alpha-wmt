@@ -2,13 +2,85 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../data/firestore/project_directory.dart';
 import '../../../data/firestore/project_task_directory.dart';
+import '../../../data/firestore/task_chat_directory.dart';
+import '../../../data/firestore/task_manager_directory.dart';
+import '../../../data/notifications/task_chat_link.dart';
 import '../../../data/notifications/task_notifications.dart';
 import '../../core/session_scope.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import '../../core/widgets/ai_markdown.dart';
+import 'project_access.dart';
 import 'project_task_form.dart';
+import 'task_chat_panel.dart';
 import 'task_manager_board.dart';
+
+/// Task managers on screen, so a notification can reuse the top one.
+final _openManagers = <_ProjectTaskManagerState>[];
+
+/// Opens the chat behind a tapped mention notification.
+Future<void> openTaskChatLink(BuildContext context, String link) async {
+  if (!TaskChatLink.supported || link == TaskChatLink.showing) return;
+  final top = _openManagers.isEmpty ? null : _openManagers.last;
+  if (top != null &&
+      taskChatLinkFor(top._task) == link &&
+      (ModalRoute.of(top.context)?.isCurrent ?? false)) {
+    await top._chatButton.currentState?.open();
+    return;
+  }
+  final access = ProjectAccess(SessionScope.of(context));
+  void tell(String text) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AlphaColors.ink,
+        content: Text(text, style: AlphaType.body(14)),
+      ),
+    );
+  }
+
+  try {
+    final tasks = await ProjectTaskDirectory.loadAll();
+    final projects = await ProjectDirectory.loadProjects();
+    final task = tasks
+        .where((task) => taskChatLinkFor(task) == link)
+        .firstOrNull;
+    final project = task == null
+        ? null
+        : projects.where(task.belongsTo).firstOrNull;
+    if (task == null || project == null) {
+      tell('This task manager is no longer available.');
+      return;
+    }
+    var allowed = access.visibleTasks(project, [task]).isNotEmpty;
+    if (!allowed && access.canSeeTask(project, task)) {
+      // People can also be added on the board itself.
+      final people = taskChatPeople(
+        project: project,
+        task: task,
+        columns: await TaskManagerDirectory.loadColumnTagEntries(task),
+        items: await TaskManagerDirectory.loadFor(task),
+      );
+      allowed = people.any(
+        (person) => person.id.trim().toUpperCase() == access.employeeId,
+      );
+    }
+    if (!allowed) {
+      tell('You no longer have access to this task manager.');
+      return;
+    }
+    if (!context.mounted || link == TaskChatLink.showing) return;
+    await openProjectTaskManager(
+      context,
+      project: project,
+      task: task,
+      canManage: access.canEdit(project),
+      showChat: true,
+    );
+  } on Object {
+    tell('The chat could not be opened. Please try again.');
+  }
+}
 
 /// Opens the task manager for [task] in a full-screen bottom sheet.
 /// Returns true when the task was changed.
@@ -18,6 +90,7 @@ Future<bool> openProjectTaskManager(
   required ProjectTask task,
   required bool canManage,
   bool readOnly = false,
+  bool showChat = false,
 }) async {
   final changed = await showModalBottomSheet<bool>(
     context: context,
@@ -32,6 +105,7 @@ Future<bool> openProjectTaskManager(
       task: task,
       canManage: canManage && !readOnly,
       readOnly: readOnly,
+      showChat: showChat,
     ),
   );
   return changed == true;
@@ -44,7 +118,11 @@ class ProjectTaskManager extends StatefulWidget {
     required this.task,
     required this.canManage,
     this.readOnly = false,
+    this.showChat = false,
   });
+
+  /// Opens Chats as soon as the task manager appears.
+  final bool showChat;
 
   final ProjectRecord project;
   final ProjectTask task;
@@ -60,6 +138,39 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
   bool _changed = false;
   bool _saving = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _openManagers.add(this);
+    if (widget.showChat) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _chatButton.currentState?.open();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _openManagers.remove(this);
+    super.dispose();
+  }
+
+  final _chatButton = GlobalKey<TaskChatButtonState>();
+
+  Future<void> _openChat() {
+    final access = ProjectAccess(SessionScope.of(context));
+    return openTaskChat(
+      context,
+      project: widget.project,
+      task: _task,
+      readOnly: widget.readOnly,
+      author: ProjectTeamMember(
+        id: access.session.account?.employeeId.trim() ?? '',
+        name: access.employeeName,
+      ),
+    );
+  }
 
   String _day(DateTime value) =>
       '${weekdayShort(value)}, ${value.day} ${monthShort(value)} ${value.year}';
@@ -345,6 +456,15 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                             onTap: _saving ? null : _edit,
                           ),
                         ],
+                        const SizedBox(width: 12),
+                        TaskChatButton(
+                          key: _chatButton,
+                          task: task,
+                          employeeId:
+                              SessionScope.of(context).account?.employeeId ??
+                              '',
+                          onOpen: _openChat,
+                        ),
                       ],
                     ),
                     if (widget.canManage && compactHeader) ...[

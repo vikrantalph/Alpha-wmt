@@ -17,6 +17,8 @@ import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import '../../core/widgets/sheets.dart';
 import '../../core/widgets/ai_markdown.dart';
+import '../../core/widgets/enter_to_send.dart';
+import '../../core/widgets/loading_dots.dart';
 import 'chat_ai_pane.dart';
 import 'chat_media_viewer.dart';
 import 'chat_dialogs.dart';
@@ -157,6 +159,9 @@ class MessageRow extends StatefulWidget {
     this.onForward,
     this.onThread,
     this.newReplies = false,
+    this.readOnly = false,
+    this.deletedTag = false,
+    this.deletedNote,
   });
 
   final ChatMessage message;
@@ -175,6 +180,15 @@ class MessageRow extends StatefulWidget {
   /// The thread got replies this person has not opened yet.
   final bool newReplies;
 
+  /// Hides every action that would change the conversation.
+  final bool readOnly;
+
+  /// Shows a deleted message's content with a tag. Used by viewers.
+  final bool deletedTag;
+
+  /// Replaces the content of a message deleted for everyone.
+  final String? deletedNote;
+
   @override
   State<MessageRow> createState() => _MessageRowState();
 }
@@ -184,6 +198,10 @@ class _MessageRowState extends State<MessageRow> {
   TextEditingController? _editing;
 
   bool get _mine => widget.message.senderId == widget.me;
+
+  ChatMessage get _shown => widget.deletedTag && widget.message.deleted
+      ? widget.message.revealed()
+      : widget.message;
 
   @override
   void dispose() {
@@ -219,9 +237,11 @@ class _MessageRowState extends State<MessageRow> {
   }
 
   Future<void> _actions() async {
-    final message = widget.message;
-    if (message.deleted) return;
-    final ai = ChatAiScope.maybeOf(context);
+    final message = _shown;
+    if (message.deleted || widget.deletedNote != null) return;
+    final canAct = !widget.readOnly;
+    // The AI helper keeps notes under the owner's id.
+    final ai = canAct ? ChatAiScope.maybeOf(context) : null;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: AlphaColors.black,
@@ -240,29 +260,31 @@ class _MessageRowState extends State<MessageRow> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    for (final emoji in chatEmoji.take(6))
-                      InkWell(
-                        onTap: () => run(() => widget.onReact(emoji)),
-                        borderRadius: BorderRadius.circular(12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Text(
-                            emoji,
-                            style: const TextStyle(fontSize: 26),
+                if (canAct) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      for (final emoji in chatEmoji.take(6))
+                        InkWell(
+                          onTap: () => run(() => widget.onReact(emoji)),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 26),
+                            ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _SheetAction(
-                  icon: Icons.add_reaction_outlined,
-                  label: 'Add reaction',
-                  onTap: () => run(_addReaction),
-                ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _SheetAction(
+                    icon: Icons.add_reaction_outlined,
+                    label: 'Add reaction',
+                    onTap: () => run(_addReaction),
+                  ),
+                ],
                 if (widget.onThread != null)
                   _SheetAction(
                     icon: Icons.forum_outlined,
@@ -305,18 +327,19 @@ class _MessageRowState extends State<MessageRow> {
                       Clipboard.setData(ClipboardData(text: message.text));
                     }),
                   ),
-                if (_mine && message.text.isNotEmpty)
+                if (canAct && _mine && message.text.isNotEmpty)
                   _SheetAction(
                     icon: Icons.edit_outlined,
                     label: 'Edit message',
                     onTap: () => run(_startEdit),
                   ),
-                _SheetAction(
-                  icon: Icons.delete_outline,
-                  label: 'Delete message',
-                  danger: true,
-                  onTap: () => run(widget.onDelete),
-                ),
+                if (canAct)
+                  _SheetAction(
+                    icon: Icons.delete_outline,
+                    label: 'Delete message',
+                    danger: true,
+                    onTap: () => run(widget.onDelete),
+                  ),
               ],
             ),
           ),
@@ -327,10 +350,15 @@ class _MessageRowState extends State<MessageRow> {
 
   @override
   Widget build(BuildContext context) {
-    final message = widget.message;
+    final message = _shown;
     final when = DateTime.fromMillisecondsSinceEpoch(message.at);
     final showTools =
-        chatHasHover && _hover && !message.deleted && _editing == null;
+        chatHasHover &&
+        _hover &&
+        !message.deleted &&
+        widget.deletedNote == null &&
+        _editing == null &&
+        (!widget.readOnly || message.hasMedia || widget.onThread != null);
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -356,22 +384,11 @@ class _MessageRowState extends State<MessageRow> {
                   message.at == 0 ? '' : formatHm(when),
                   style: AlphaType.body(12, color: AlphaColors.mute),
                 ),
-                if (message.edited) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    'edited',
-                    style: AlphaType.body(12, color: AlphaColors.mute),
-                  ),
+                if (widget.deletedTag) ...[
+                  const SizedBox(width: 8),
+                  const _DeletedTag(),
                 ],
               ],
-            ),
-          )
-        else if (message.edited)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 2),
-            child: Text(
-              'edited',
-              style: AlphaType.body(11, color: AlphaColors.mute),
             ),
           ),
         if (_editing != null)
@@ -380,9 +397,31 @@ class _MessageRowState extends State<MessageRow> {
             onSave: _saveEdit,
             onCancel: _stopEdit,
           )
+        else if (widget.deletedNote != null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.block, size: 15, color: AlphaColors.mute),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  widget.deletedNote!,
+                  style: AlphaType.body(
+                    14,
+                    color: AlphaColors.mute,
+                    height: 1.5,
+                  ).copyWith(fontStyle: FontStyle.italic),
+                ),
+              ),
+            ],
+          )
+        else if (widget.deletedTag)
+          Opacity(opacity: 0.6, child: _Content(message: message))
         else
           _Content(message: message),
-        if (message.reactions.isNotEmpty && !message.deleted)
+        if (message.reactions.isNotEmpty &&
+            !message.deleted &&
+            widget.deletedNote == null)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Wrap(
@@ -394,12 +433,15 @@ class _MessageRowState extends State<MessageRow> {
                     emoji: entry.key,
                     count: entry.value.length,
                     mine: entry.value.contains(widget.me),
-                    onTap: () => widget.onReact(entry.key),
+                    onTap: widget.readOnly
+                        ? null
+                        : () => widget.onReact(entry.key),
                   ),
-                _ReactionChip(
-                  icon: Icons.add_reaction_outlined,
-                  onTap: _addReaction,
-                ),
+                if (!widget.readOnly)
+                  _ReactionChip(
+                    icon: Icons.add_reaction_outlined,
+                    onTap: _addReaction,
+                  ),
               ],
             ),
           ),
@@ -464,10 +506,17 @@ class _MessageRowState extends State<MessageRow> {
           children: [
             AnimatedContainer(
               duration: AlphaMotion.press,
-              color: _hover && chatHasHover
+              color: widget.deletedTag
+                  ? _deletedRed.withValues(alpha: _hover ? 0.1 : 0.06)
+                  : _hover && chatHasHover
                   ? AlphaColors.panel
                   : Colors.transparent,
-              padding: EdgeInsets.fromLTRB(20, widget.grouped ? 2 : 10, 20, 2),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                widget.grouped ? 2 : 10,
+                20,
+                widget.deletedTag ? 10 : 2,
+              ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -497,11 +546,20 @@ class _MessageRowState extends State<MessageRow> {
                 ],
               ),
             ),
+            if (widget.deletedTag)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 3,
+                child: ColoredBox(color: _deletedRed.withValues(alpha: 0.7)),
+              ),
             if (showTools)
               Positioned(
                 top: 2,
                 right: 16,
                 child: _Toolbar(
+                  readOnly: widget.readOnly,
                   mine: _mine,
                   canEdit: _mine && message.text.isNotEmpty,
                   canForward:
@@ -518,7 +576,8 @@ class _MessageRowState extends State<MessageRow> {
                       ? () => downloadChatMedia(context, message)
                       : null,
                   onAi:
-                      ChatAiScope.maybeOf(context) == null ||
+                      widget.readOnly ||
+                          ChatAiScope.maybeOf(context) == null ||
                           message.system ||
                           !chatHasHover ||
                           _isPhotoOrVideo(message)
@@ -530,6 +589,55 @@ class _MessageRowState extends State<MessageRow> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _EditedTag extends StatelessWidget {
+  const _EditedTag();
+
+  static const _color = Color(0xFFFFC857);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+      decoration: BoxDecoration(
+        color: _color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.edit, size: 11, color: _color),
+          const SizedBox(width: 4),
+          Text(
+            'Edited',
+            style: AlphaType.body(11, color: _color, weight: FontWeight.w700),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const _deletedRed = Color(0xFFFF6B6B);
+
+class _DeletedTag extends StatelessWidget {
+  const _DeletedTag();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+      decoration: BoxDecoration(
+        color: _deletedRed.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        'Deleted',
+        style: AlphaType.body(11, color: _deletedRed, weight: FontWeight.w700),
       ),
     );
   }
@@ -576,14 +684,6 @@ class _Content extends StatelessWidget {
         if (message.hasMedia) _MediaActions(message: message),
         if (message.text.isNotEmpty)
           _LinkText(text: message.text, edited: message.edited),
-        if (message.edited && message.text.isEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              'edited',
-              style: AlphaType.body(12, color: AlphaColors.mute),
-            ),
-          ),
       ],
     );
   }
@@ -678,10 +778,14 @@ class _LinkTextState extends State<_LinkText> {
       TextSpan(
         children: [
           ..._spans(),
+          // Sits right after the words that were changed.
           if (widget.edited)
-            TextSpan(
-              text: '  (edited)',
-              style: AlphaType.body(12, color: AlphaColors.mute),
+            const WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: EdgeInsets.only(left: 8),
+                child: _EditedTag(),
+              ),
             ),
         ],
       ),
@@ -941,7 +1045,7 @@ class _EditBox extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        _EnterToSend(
+        EnterToSend(
           onSend: onSave,
           controller: controller,
           onEscape: onCancel,
@@ -1003,7 +1107,7 @@ class _ReactionChip extends StatelessWidget {
   final int count;
   final bool mine;
   final IconData? icon;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1042,6 +1146,7 @@ class _ReactionChip extends StatelessWidget {
 
 class _Toolbar extends StatelessWidget {
   const _Toolbar({
+    this.readOnly = false,
     required this.mine,
     required this.canEdit,
     required this.canForward,
@@ -1056,6 +1161,7 @@ class _Toolbar extends StatelessWidget {
     required this.onDelete,
   });
 
+  final bool readOnly;
   final bool mine;
   final bool canEdit;
   final bool canForward;
@@ -1080,24 +1186,26 @@ class _Toolbar extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final emoji in quickReactions)
+          if (!readOnly)
+            for (final emoji in quickReactions)
+              _ToolButton(
+                tip: 'React $emoji',
+                onTap: () => onReact(emoji),
+                child: Text(emoji, style: const TextStyle(fontSize: 15)),
+              ),
+          if (!readOnly)
             _ToolButton(
-              tip: 'React $emoji',
-              onTap: () => onReact(emoji),
-              child: Text(emoji, style: const TextStyle(fontSize: 15)),
+              tip: 'Add reaction',
+              onTap: onAddReaction,
+              child: const Icon(
+                Icons.add_reaction_outlined,
+                size: 17,
+                color: AlphaColors.mist,
+              ),
             ),
-          _ToolButton(
-            tip: 'Add reaction',
-            onTap: onAddReaction,
-            child: const Icon(
-              Icons.add_reaction_outlined,
-              size: 17,
-              color: AlphaColors.mist,
-            ),
-          ),
           if (onThread != null)
             _ToolButton(
-              tip: 'Reply in thread',
+              tip: readOnly ? 'Open thread' : 'Reply in thread',
               onTap: onThread!,
               child: const Icon(
                 Icons.forum_outlined,
@@ -1145,7 +1253,7 @@ class _Toolbar extends StatelessWidget {
                 color: AlphaColors.mist,
               ),
             ),
-          if (canEdit)
+          if (canEdit && !readOnly)
             _ToolButton(
               tip: 'Edit',
               onTap: onEdit,
@@ -1155,15 +1263,16 @@ class _Toolbar extends StatelessWidget {
                 color: AlphaColors.mist,
               ),
             ),
-          _ToolButton(
-            tip: 'Delete',
-            onTap: onDelete,
-            child: const Icon(
-              Icons.delete_outline,
-              size: 17,
-              color: AlphaColors.warning,
+          if (!readOnly)
+            _ToolButton(
+              tip: 'Delete',
+              onTap: onDelete,
+              child: const Icon(
+                Icons.delete_outline,
+                size: 17,
+                color: AlphaColors.warning,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1215,92 +1324,6 @@ class _SheetAction extends StatelessWidget {
       leading: Icon(icon, color: color),
       title: Text(label, style: AlphaType.body(15, color: color)),
       onTap: onTap,
-    );
-  }
-}
-
-/// Enter sends and Shift+Enter starts a new line, as in Slack.
-class _EnterToSend extends StatelessWidget {
-  const _EnterToSend({
-    required this.onSend,
-    required this.controller,
-    required this.child,
-    this.onEscape,
-    this.onUp,
-    this.onDown,
-    this.onTab,
-  });
-
-  final VoidCallback onSend;
-  final TextEditingController controller;
-  final VoidCallback? onEscape;
-  final VoidCallback? onUp;
-  final VoidCallback? onDown;
-  final VoidCallback? onTab;
-  final Widget child;
-
-  bool get _shiftHeld {
-    final keys = HardwareKeyboard.instance.logicalKeysPressed;
-    return HardwareKeyboard.instance.isShiftPressed ||
-        keys.contains(LogicalKeyboardKey.shiftLeft) ||
-        keys.contains(LogicalKeyboardKey.shiftRight);
-  }
-
-  void _insertNewline() {
-    final value = controller.value;
-    final start = value.selection.isValid
-        ? value.selection.start
-        : value.text.length;
-    final end = value.selection.isValid ? value.selection.end : start;
-    final text = value.text.replaceRange(start, end, '\n');
-    controller.value = TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: start + 1),
-      composing: TextRange.empty,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: (node, event) {
-        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-          return KeyEventResult.ignored;
-        }
-        final key = event.logicalKey;
-        final arrow = key == LogicalKeyboardKey.arrowUp
-            ? onUp
-            : key == LogicalKeyboardKey.arrowDown
-            ? onDown
-            : key == LogicalKeyboardKey.tab
-            ? onTab
-            : null;
-        if (arrow != null) {
-          arrow();
-          return KeyEventResult.handled;
-        }
-        if (event.logicalKey == LogicalKeyboardKey.escape &&
-            event is KeyDownEvent &&
-            onEscape != null) {
-          onEscape!();
-          return KeyEventResult.handled;
-        }
-        final enter =
-            event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter;
-        if (!enter) return KeyEventResult.ignored;
-        // Desktop TextFields do not insert a newline on their own here.
-        if (_shiftHeld) {
-          if (controller.text.isEmpty) return KeyEventResult.handled;
-          _insertNewline();
-          return KeyEventResult.handled;
-        }
-        if (event is KeyDownEvent) onSend();
-        return KeyEventResult.handled;
-      },
-      child: child,
     );
   }
 }
@@ -1607,7 +1630,7 @@ class _ChatComposerState extends State<ChatComposer> {
                   ],
                 ),
               ),
-            _EnterToSend(
+            EnterToSend(
               onSend: _tagging
                   ? () => _tag(_matches[_highlight])
                   : sending
@@ -1841,18 +1864,22 @@ class _AiSheetState extends State<_AiSheet> {
             style: AlphaType.body(13, color: AlphaColors.mist),
           ),
           const SizedBox(height: 16),
-          TextField(
+          EnterToSend(
             controller: _request,
-            autofocus: true,
-            enabled: !_busy,
-            minLines: 3,
-            maxLines: 6,
-            textInputAction: TextInputAction.newline,
-            style: AlphaType.body(15),
-            decoration: InputDecoration(
-              hintText:
-                  'For example, write a polite update that the design is ready',
-              hintStyle: AlphaType.body(14, color: AlphaColors.mute),
+            onSend: _generate,
+            child: TextField(
+              controller: _request,
+              autofocus: true,
+              // Stays enabled so focus is kept for another try after an error.
+              readOnly: _busy,
+              minLines: 3,
+              maxLines: 6,
+              textInputAction: TextInputAction.newline,
+              style: AlphaType.body(15),
+              decoration: InputDecoration(
+                hintText: 'For example, write a polite update that the design is ready',
+                hintStyle: AlphaType.body(14, color: AlphaColors.mute),
+              ),
             ),
           ),
           if (_busy && _streaming.trim().isNotEmpty) ...[
@@ -1896,14 +1923,7 @@ class _AiSheetState extends State<_AiSheet> {
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   child: _busy
                       ? const Center(
-                          child: SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AlphaColors.mist,
-                            ),
-                          ),
+                          child: LoadingDots(color: AlphaColors.mist),
                         )
                       : Text(
                           'WRITE MESSAGE',

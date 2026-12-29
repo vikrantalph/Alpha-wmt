@@ -69,6 +69,51 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    let content = response.notification.request.content
+    let info = content.userInfo
+    let link = (info["payload"] as? String) ?? (info["room_id"] as? String) ?? ""
+    if response.actionIdentifier != UNNotificationDismissActionIdentifier,
+       link.hasPrefix("taskchat:") || content.title == "Mention in task chat" {
+      let tap = ["link": link, "title": content.title, "body": content.body]
+      DispatchQueue.main.async {
+        NSApp.activate(ignoringOtherApps: true)
+        for window in NSApp.windows where window is MainFlutterWindow {
+          if window.isMiniaturized { window.deminiaturize(nil) }
+          window.makeKeyAndOrderFront(nil)
+        }
+        NotificationTap.deliver(tap)
+      }
+    }
     completionHandler()
+  }
+}
+
+/// Hands notification taps to Flutter, holding one until Flutter listens.
+enum NotificationTap {
+  private static var channel: FlutterMethodChannel?
+  private static var waiting: [String: String]?
+  private static var listening = false
+
+  static func attach(to messenger: FlutterBinaryMessenger) {
+    let tapChannel = FlutterMethodChannel(
+      name: "alpha_wmt/notification_tap", binaryMessenger: messenger)
+    tapChannel.setMethodCallHandler { call, result in
+      guard call.method == "take" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      listening = true
+      result(waiting)
+      waiting = nil
+    }
+    channel = tapChannel
+  }
+
+  static func deliver(_ tap: [String: String]) {
+    if listening, let channel = channel {
+      channel.invokeMethod("tapped", arguments: tap)
+    } else {
+      waiting = tap
+    }
   }
 }

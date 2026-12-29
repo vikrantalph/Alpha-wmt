@@ -349,7 +349,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"${SRCROOT}/Flutter/xcode_backend_pinned.sh\" build";
+			shellScript = "/bin/sh \"${SRCROOT}/../tool/assemble_with_gemini.sh\" /bin/sh \"${SRCROOT}/Flutter/xcode_backend_pinned.sh\" build";
 		};
 		DE0547A4E7A5280D7956CD86 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;

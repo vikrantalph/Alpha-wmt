@@ -5,6 +5,8 @@ const { getDatabaseWithUrl } = require('firebase-admin/database');
 const { getMessaging } = require('firebase-admin/messaging');
 const { onValueCreated } = require('firebase-functions/v2/database');
 const { onDocumentCreated } = require('firebase-functions/v2/firestore');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
+const { closeEmptyRooms } = require('./music_rooms');
 
 initializeApp();
 
@@ -392,5 +394,15 @@ exports.notifyPushOutbox = onDocumentCreated(
       image: String(data.image || ''),
     });
     console.log(`Outbox push sent to ${sent} device(s) for ${kind}`);
+  },
+);
+
+/** Closes music rooms that nobody is listening in. */
+exports.closeEmptyMusicRooms = onSchedule(
+  { schedule: 'every 2 hours', region: 'asia-southeast1' },
+  async () => {
+    const rooms = getDatabaseWithUrl(chatDatabaseUrl).ref('music/rooms');
+    const closed = await closeEmptyRooms(rooms, Date.now());
+    console.log(`Closed ${closed} empty music room(s)`);
   },
 );

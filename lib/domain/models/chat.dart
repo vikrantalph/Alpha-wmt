@@ -17,6 +17,8 @@ class ChatMessage {
     this.reactions = const {},
     this.deleted = false,
     this.hiddenForEveryone = false,
+    this.deletedBy = '',
+    this.deletedByName = '',
     this.edited = false,
     this.mediaId = '',
     this.mediaFileRoom = '',
@@ -47,6 +49,13 @@ class ChatMessage {
 
   /// Hidden for everyone without removing the message from the server.
   final bool hiddenForEveryone;
+
+  /// Who deleted it for everyone. Empty on messages deleted before this
+  /// was recorded.
+  final String deletedBy;
+  final String deletedByName;
+
+  bool get removed => deleted || hiddenForEveryone;
   final bool edited;
 
   /// File kept in the Realtime Database under `chat/files/{room}/{mediaId}`.
@@ -64,6 +73,32 @@ class ChatMessage {
   final bool system;
 
   bool get inThread => threadId.isNotEmpty;
+
+  /// The same message with its content readable again. [hiddenForEveryone]
+  /// keeps the record that it was deleted.
+  ChatMessage revealed() => ChatMessage(
+    id: id,
+    roomId: roomId,
+    senderId: senderId,
+    senderName: senderName,
+    text: text,
+    at: at,
+    rev: rev,
+    mediaUrl: mediaUrl,
+    mediaName: mediaName,
+    threadId: threadId,
+    replyCount: replyCount,
+    lastReplyAt: lastReplyAt,
+    reactions: reactions,
+    hiddenForEveryone: true,
+    deletedBy: deletedBy,
+    deletedByName: deletedByName,
+    edited: edited,
+    mediaId: mediaId,
+    mediaFileRoom: mediaFileRoom,
+    mediaSize: mediaSize,
+    system: system,
+  );
 
   bool get hasMedia => (mediaUrl.isNotEmpty || mediaId.isNotEmpty) && !deleted;
 
@@ -102,6 +137,8 @@ class ChatMessage {
     },
     'deleted': deleted,
     'hidden_for_everyone': hiddenForEveryone,
+    'deleted_by': deletedBy,
+    'deleted_by_name': deletedByName,
     'edited': edited,
     'media_id': mediaId,
     'media_file_room': mediaFileRoom,
@@ -175,6 +212,8 @@ class ChatMessage {
       hiddenForEveryone:
           data['hidden_for_everyone'] == true ||
           data['hidden_for_everyone'] == 1,
+      deletedBy: data['deleted_by']?.toString().trim().toUpperCase() ?? '',
+      deletedByName: data['deleted_by_name']?.toString().trim() ?? '',
       edited: data['edited'] == true || data['edited'] == 1,
       mediaId: data['media_id']?.toString() ?? '',
       mediaFileRoom: data['media_file_room']?.toString() ?? '',

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'notify_prefs.dart';
+import 'task_chat_link.dart';
 
 class ChatAlerts {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -50,6 +51,7 @@ class ChatAlerts {
       if (!await NotifyPrefs.allows(kind: 'chat')) return;
       if (!_ready) {
         await _plugin.initialize(
+          onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
           settings: const InitializationSettings(
             macOS: DarwinInitializationSettings(
               requestAlertPermission: false,

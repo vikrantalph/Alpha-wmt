@@ -2,7 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/chat/chat_directory.dart';
+import '../../../data/music/music_controller.dart';
 import '../../../data/notifications/device_activity.dart';
+import '../../../data/notifications/task_chat_link.dart';
+import '../../../data/notifications/task_notifications.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -13,6 +16,7 @@ import '../../core/widgets/motion.dart';
 import '../activity/activity_view.dart';
 import '../ai/alpha_ai_view.dart';
 import '../admin/admin_punches_view.dart';
+import '../admin/project_task_manager.dart';
 import '../admin/projects_view.dart';
 import '../admin/admin_ratings.dart';
 import '../admin/admin_settings_view.dart';
@@ -24,6 +28,8 @@ import '../profile/profile_view.dart';
 import '../rating/rating_view.dart';
 import '../tasks/tasks_view.dart';
 import '../time/week_view.dart';
+import '../tools/music_bar.dart';
+import '../tools/tools_view.dart';
 
 // The month calendar stays off. Floor, tasks, the week, profile, and desktop chat are live.
 
@@ -44,15 +50,29 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    TaskChatLink.pending.addListener(_openTaskChat);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      SessionScope.of(context).settlePlannedTasks();
+      final session = SessionScope.of(context);
+      session.settlePlannedTasks();
+      final me = session.account?.employeeId ?? '';
+      TaskChatLink.start((body) => TaskNotifications.linkFor(me, body));
+      _openTaskChat();
     });
+  }
+
+  void _openTaskChat() {
+    final link = TaskChatLink.pending.value;
+    if (link == null || !mounted) return;
+    TaskChatLink.pending.value = null;
+    openTaskChatLink(context, link);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    TaskChatLink.pending.removeListener(_openTaskChat);
+    TaskChatLink.stop();
     _listening?.removeListener(_syncOpenChat);
     super.dispose();
   }
@@ -142,7 +162,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Widget _chatPage() {
     final chat = _chat;
     if (chat == null) return const SizedBox.shrink();
-    return ChatView(desk: chat);
+    final admin = SessionScope.of(context).isAdmin;
+    return ChatView(desk: chat, adminId: admin ? chat.me : null);
   }
 
   Widget _page(SessionController session) {
@@ -159,6 +180,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return switch (session.tab) {
       StudioTab.chat => _chatPage(),
       StudioTab.ai => _desktop ? const AlphaAiView() : const SizedBox.shrink(),
+      StudioTab.tools => _desktop && session.music != null
+          ? ToolsView(music: session.music!, isAdmin: session.isAdmin)
+          : const SizedBox.shrink(),
       StudioTab.activity => const ActivityView(),
       StudioTab.rating =>
         session.isAdmin ? const AdminRatingsPage() : const RatingView(),
@@ -201,6 +225,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         final fullWidth =
             session.tab == StudioTab.chat ||
             session.tab == StudioTab.ai ||
+            session.tab == StudioTab.tools ||
             (session.tab == StudioTab.rating && !session.isAdmin);
         // Wide Mac/Windows windows keep content centered but use most of
         // the space so cards are not a thin strip with empty sides.
@@ -217,13 +242,30 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   child: _page(session),
                 ),
               );
+        final music = session.music;
+        Widget withMusic(Widget child) {
+          if (!_desktop || music == null) return child;
+          return Column(
+            children: [
+              Expanded(child: child),
+              MusicBar(
+                music: music,
+                onOpen: () {
+                  if (music.inRoom) music.showTab(2);
+                  music.show(ToolsPage.music);
+                  session.selectTab(StudioTab.tools);
+                },
+              ),
+            ],
+          );
+        }
         if (!wide) {
           return Scaffold(
             backgroundColor: AlphaColors.black,
             body: Stack(
               children: [
                 if (!fullWidth) const AmbientRing(),
-                SafeArea(child: page),
+                SafeArea(child: withMusic(page)),
               ],
             ),
             bottomNavigationBar: _Bar(items: items),
@@ -237,8 +279,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               const VerticalDivider(width: 1, color: AlphaColors.line),
               Expanded(
                 child: SafeArea(
-                  child: Stack(
-                    children: [if (!fullWidth) const AmbientRing(), page],
+                  child: withMusic(
+                    Stack(
+                      children: [if (!fullWidth) const AmbientRing(), page],
+                    ),
                   ),
                 ),
               ),
@@ -380,18 +424,26 @@ class _Rail extends StatelessWidget {
           const SizedBox(height: 14),
           Text('THE ALPHA\nAGENCY', style: AlphaType.mark(13, tracking: 1.4)),
           const SizedBox(height: 28),
-          for (final item in items)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: _RailItem(
-                item: item,
-                selected: session.tab == item.tab,
-                onTap: () => session.selectTab(item.tab),
-                chat: item.tab == StudioTab.chat ? chat : null,
-                activity: item.tab == StudioTab.activity,
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final item in items)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _RailItem(
+                        item: item,
+                        selected: session.tab == item.tab,
+                        onTap: () => session.selectTab(item.tab),
+                        chat: item.tab == StudioTab.chat ? chat : null,
+                        activity: item.tab == StudioTab.activity,
+                      ),
+                    ),
+                ],
               ),
             ),
-          const Spacer(),
+          ),
           const Divider(height: 1, color: AlphaColors.line),
           const SizedBox(height: 14),
           Material(
@@ -706,6 +758,9 @@ List<_Destination> _items(SessionController session, {required bool desktop}) {
   }
   if (desktop) {
     items.removeWhere((item) => item.tab == StudioTab.you);
+    items.add(
+      const _Destination(StudioTab.tools, 'Tools', Icons.handyman_outlined),
+    );
   }
   return items;
 }

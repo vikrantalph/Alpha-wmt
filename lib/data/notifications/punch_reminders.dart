@@ -6,6 +6,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../app_const.dart';
 import 'notify_prefs.dart';
+import 'task_chat_link.dart';
 
 class PunchReminders {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -123,7 +124,10 @@ class PunchReminders {
           guid: '7C95329A-3E1B-4C0A-9F82-7E62039C8194',
         ),
       );
-      await _plugin.initialize(settings: settings);
+      await _plugin.initialize(
+        settings: settings,
+        onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
+      );
       return true;
     } on Object catch (error, stack) {
       debugPrint('Punch reminders were not scheduled: $error\n$stack');

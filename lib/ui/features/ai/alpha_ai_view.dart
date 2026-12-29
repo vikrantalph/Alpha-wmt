@@ -5,12 +5,16 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../data/ai/alpha_ai_profile.dart';
 import '../../../data/ai/alpha_ai_store.dart';
 import '../../../data/api/gemini_api.dart';
+import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/ai_markdown.dart';
+import '../../core/widgets/enter_to_send.dart';
+import '../../core/widgets/loading_dots.dart';
 
 class AlphaAiView extends StatefulWidget {
   const AlphaAiView({super.key});
@@ -79,10 +83,10 @@ class _AlphaAiViewState extends State<AlphaAiView> {
         ..addAll(chats);
       _loaded = true;
       _loading = false;
+      // Each visit to Alpha AI starts with no chat open.
       if (_openId != null && !_chats.any((chat) => chat.id == _openId)) {
         _openId = null;
       }
-      _openId ??= _chats.isEmpty ? null : _chats.first.id;
     });
   }
 
@@ -323,6 +327,7 @@ class _AlphaAiViewState extends State<AlphaAiView> {
     final text = retry?.text ?? _input.text.trim();
     final pending = retry == null ? [..._files] : const <_PendingFile>[];
     if (retry == null && text.isEmpty && pending.isEmpty) return;
+    final profile = _profile();
     chat ??= _newChat();
     if (_busy.contains(chat.id)) return;
     final target = chat;
@@ -385,7 +390,7 @@ class _AlphaAiViewState extends State<AlphaAiView> {
     _scrollToEnd();
 
     try {
-      final input = await _request(target, question, pending);
+      final input = await _request(target, question, pending, profile);
       final answer = await GeminiApi.ask(
         input,
         onUpdate: (text) {
@@ -437,10 +442,32 @@ class _AlphaAiViewState extends State<AlphaAiView> {
     }
   }
 
+  String _profile() {
+    final session = SessionScope.of(context);
+    final account = session.account;
+    if (account == null) return '';
+    final open = [
+      for (final task in session.myTasks)
+        if (!task.done && session.onDesk(task)) task,
+    ];
+    return alphaAiProfile(
+      name: account.name,
+      now: DateTime.now(),
+      department: session.department,
+      admin: session.isAdmin,
+      leads: session.careDepartmentNames,
+      openTasks: [
+        for (final priority in TaskPriority.values)
+          ...open.where((task) => task.priority == priority),
+      ],
+    );
+  }
+
   Future<Object> _request(
     AlphaAiChat chat,
     AlphaAiMessage question,
     List<_PendingFile> pending,
+    String profile,
   ) async {
     final buffer = StringBuffer()
       ..writeln(
@@ -452,6 +479,11 @@ class _AlphaAiViewState extends State<AlphaAiView> {
         'Format the answer with Markdown: use headings, bold text, '
         'bullet or numbered lists, and tables when they make it clearer.',
       );
+    if (profile.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln(profile);
+    }
 
     final blocks = <Map<String, Object>>[];
     if (chat.rememberContext) {
@@ -741,9 +773,7 @@ class _AlphaAiViewState extends State<AlphaAiView> {
         ),
         Expanded(
           child: !_loaded
-              ? const Center(
-                  child: CircularProgressIndicator(color: AlphaColors.white),
-                )
+              ? const Center(child: LoadingDots())
               : chats.isEmpty
               ? Center(
                   child: Padding(
@@ -807,13 +837,9 @@ class _AlphaAiViewState extends State<AlphaAiView> {
                                 if (_busy.contains(chat.id))
                                   const Padding(
                                     padding: EdgeInsets.only(right: 8),
-                                    child: SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: AlphaColors.mist,
-                                      ),
+                                    child: LoadingDots(
+                                      size: 4,
+                                      color: AlphaColors.mist,
                                     ),
                                   ),
                                 PopupMenuButton<String>(
@@ -877,7 +903,9 @@ class _AlphaAiViewState extends State<AlphaAiView> {
               Text('Ask Alpha AI', style: AlphaType.display(32)),
               const SizedBox(height: 8),
               Text(
-                'Start a chat to ask questions, write text, or discuss a file.',
+                _chats.isEmpty
+                    ? 'Start a chat to ask questions, write text, or discuss a file.'
+                    : 'Pick a chat on the left, or start a new one.',
                 textAlign: TextAlign.center,
                 style: AlphaType.body(14, color: AlphaColors.mist),
               ),
@@ -1070,29 +1098,7 @@ class _AlphaAiViewState extends State<AlphaAiView> {
                           ),
                         );
                       }
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Row(
-                          children: [
-                            const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: AlphaColors.mist,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              'Alpha AI is thinking…',
-                              style: AlphaType.body(
-                                13,
-                                color: AlphaColors.mist,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
+                      return const TypingBubble(label: 'Alpha AI is thinking');
                     }
                     return _message(chat, chat.messages[index], busy);
                   },
@@ -1258,22 +1264,26 @@ class _AlphaAiViewState extends State<AlphaAiView> {
                   ),
                 ),
               ),
-            TextField(
+            EnterToSend(
               controller: _input,
-              minLines: 1,
-              maxLines: 6,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              style: AlphaType.body(15),
-              decoration: InputDecoration(
-                hintText: 'Ask Alpha AI…',
-                hintStyle: AlphaType.body(15, color: AlphaColors.mute),
-                filled: true,
-                fillColor: Colors.transparent,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+              onSend: _send,
+              child: TextField(
+                controller: _input,
+                minLines: 1,
+                maxLines: 6,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                style: AlphaType.body(15),
+                decoration: InputDecoration(
+                  hintText: 'Ask Alpha AI…',
+                  hintStyle: AlphaType.body(15, color: AlphaColors.mute),
+                  filled: true,
+                  fillColor: Colors.transparent,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+                ),
               ),
             ),
             Padding(
@@ -1306,10 +1316,9 @@ class _AlphaAiViewState extends State<AlphaAiView> {
                             width: 36,
                             height: 32,
                             child: busy
-                                ? const Padding(
-                                    padding: EdgeInsets.all(9),
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                ? const Center(
+                                    child: LoadingDots(
+                                      size: 4,
                                       color: AlphaColors.mist,
                                     ),
                                   )

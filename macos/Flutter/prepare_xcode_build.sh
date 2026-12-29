@@ -14,4 +14,4 @@ for list in FlutterInputs.xcfilelist FlutterOutputs.xcfilelist; do
   fi
 done
 
-exec "$FLUTTER_ROOT/packages/flutter_tools/bin/macos_assemble.sh" prepare
+exec /bin/sh "$PROJECT_DIR/../tool/assemble_with_gemini.sh" "$FLUTTER_ROOT/packages/flutter_tools/bin/macos_assemble.sh" prepare

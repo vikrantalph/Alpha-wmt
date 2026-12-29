@@ -10,6 +10,7 @@ import '../firestore/user_directory.dart';
 import '../local/session_store.dart';
 import 'notify_prefs.dart';
 import 'studio_alerts.dart';
+import 'task_chat_link.dart';
 
 const _channelId = 'agency_messages';
 const _icon = 'ic_stat_punch';
@@ -93,10 +94,12 @@ class AgencyPush {
     });
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       debugPrint('Opened a background push ${message.messageId}');
+      _followPush(message);
     });
     final killed = await FirebaseMessaging.instance.getInitialMessage();
     if (killed != null) {
       debugPrint('Opened a killed-state push ${killed.messageId}');
+      _followPush(killed);
     }
     _tokenRefresh().listen(publish);
     // Apple has no APNS token until permission is granted. Reading it here
@@ -221,6 +224,7 @@ class AgencyPush {
     required String title,
     required String body,
     String kind = '',
+    String link = '',
   }) async {
     if (body.isEmpty) return;
     if (!await NotifyPrefs.allows(kind: kind)) return;
@@ -231,6 +235,7 @@ class AgencyPush {
       title: title,
       body: body,
       notificationDetails: _messageDetails,
+      payload: link.isEmpty ? null : link,
     );
   }
 
@@ -250,6 +255,7 @@ class AgencyPush {
         message.data['kind']?.toString() ??
         message.data['type']?.toString() ??
         '';
+    final link = message.data['room_id']?.toString() ?? '';
     if (!await NotifyPrefs.allows(kind: kind)) return;
     await _prepare();
     final raw = message.messageId ?? '${message.hashCode}';
@@ -258,8 +264,20 @@ class AgencyPush {
       title: heading,
       body: text.isEmpty ? null : text,
       notificationDetails: _messageDetails,
+      payload: TaskChatLink.matches(link) ? link : null,
     );
   }
+}
+
+void _followPush(RemoteMessage message) {
+  TaskChatLink.onPushTap(
+    link: message.data['room_id']?.toString(),
+    title:
+        message.notification?.title ??
+        message.data['title']?.toString() ??
+        '',
+    body: message.notification?.body ?? message.data['body']?.toString() ?? '',
+  );
 }
 
 bool get _apple =>
@@ -414,7 +432,10 @@ Future<void> _prepare() async {
       guid: '7C95329A-3E1B-4C0A-9F82-7E62039C8194',
     ),
   );
-  await _notifications.initialize(settings: settings);
+  await _notifications.initialize(
+    settings: settings,
+    onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
+  );
   await _notifications
       .resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin

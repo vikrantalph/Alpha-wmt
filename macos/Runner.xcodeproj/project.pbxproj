@@ -337,7 +337,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"$FLUTTER_ROOT\"/packages/flutter_tools/bin/macos_assemble.sh && touch Flutter/ephemeral/tripwire";
+			shellScript = "/bin/sh \"$SRCROOT/../tool/assemble_with_gemini.sh\" \"$FLUTTER_ROOT/packages/flutter_tools/bin/macos_assemble.sh\" && touch Flutter/ephemeral/tripwire";
 		};
 		A1B2C3D4E5F60718293A4B5C /* Hardened Runtime for embedded code */ = {
 			isa = PBXShellScriptBuildPhase;

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/firestore/activity_log.dart';
+import '../../../data/notifications/task_chat_link.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -304,6 +305,10 @@ class _ActivityViewState extends State<ActivityView> {
 
   Future<void> _open(Activity item) async {
     if (_opening != null) return;
+    if (TaskChatLink.matches(item.ref)) {
+      TaskChatLink.open(item.ref);
+      return;
+    }
     final session = SessionScope.of(context);
     switch (item.kind) {
       case ActivityKind.punchIn || ActivityKind.punchOut:

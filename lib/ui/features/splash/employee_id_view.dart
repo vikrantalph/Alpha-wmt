@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,96 +22,6 @@ class _UpperCaseTextFormatter extends TextInputFormatter {
   }
 }
 
-/// Asks for the admin password. Returns null when the sheet is dismissed.
-Future<String?> askAdminPassword(BuildContext context) {
-  return showDialog<String>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) => const _AdminPasswordDialog(),
-  );
-}
-
-class _AdminPasswordDialog extends StatefulWidget {
-  const _AdminPasswordDialog();
-
-  @override
-  State<_AdminPasswordDialog> createState() => _AdminPasswordDialogState();
-}
-
-class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
-  final TextEditingController _password = TextEditingController();
-
-  @override
-  void dispose() {
-    _password.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final password = _password.text;
-    if (password.isEmpty) return;
-    Navigator.of(context).pop(password);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ready = _password.text.isNotEmpty;
-    return Dialog(
-      backgroundColor: AlphaColors.black,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: const BorderSide(color: AlphaColors.line),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('ADMIN PASSWORD', style: AlphaType.mark(12, tracking: 1.4)),
-            const SizedBox(height: 14),
-            TextField(
-              controller: _password,
-              autofocus: true,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              textInputAction: TextInputAction.done,
-              style: AlphaType.body(18, weight: FontWeight.w600),
-              decoration: const InputDecoration(hintText: 'Password'),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              child: Material(
-                color: ready ? AlphaColors.white : AlphaColors.ghost,
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  onTap: ready ? _submit : null,
-                  borderRadius: BorderRadius.circular(16),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Text(
-                      'CONTINUE',
-                      textAlign: TextAlign.center,
-                      style: AlphaType.mark(
-                        12,
-                        color: ready ? AlphaColors.black : AlphaColors.mute,
-                        tracking: 1.6,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class EmployeeIdView extends StatefulWidget {
   const EmployeeIdView({super.key, required this.onSubmit, this.initialId});
 
@@ -123,6 +34,11 @@ class EmployeeIdView extends StatefulWidget {
 
 class _EmployeeIdViewState extends State<EmployeeIdView> {
   late final TextEditingController _code;
+  final TextEditingController _password = TextEditingController();
+  final FocusNode _passwordFocus = FocusNode();
+
+  /// The admin ID the password field is showing for.
+  String? _passwordFor;
   bool _tooShort = false;
   bool _busy = false;
   String? _message;
@@ -132,6 +48,9 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
     super.initState();
     _code = TextEditingController(text: widget.initialId ?? '');
     _code.addListener(() {
+      if (_passwordFor != null && _code.text.trim() != _passwordFor) {
+        _hidePassword();
+      }
       setState(() {
         _tooShort = false;
         _message = null;
@@ -142,7 +61,14 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
   @override
   void dispose() {
     _code.dispose();
+    _password.dispose();
+    _passwordFocus.dispose();
     super.dispose();
+  }
+
+  void _hidePassword() {
+    _passwordFor = null;
+    _password.clear();
   }
 
   Future<void> _continue() async {
@@ -160,15 +86,8 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
       _tooShort = false;
       _message = null;
     });
-    final blocked = await _adminPassword(code);
-    if (!mounted) return;
-    if (blocked != null) {
-      setState(() {
-        _busy = false;
-        _message = blocked;
-      });
-      return;
-    }
+    final allowed = await _checkAdmin(code);
+    if (!mounted || !allowed) return;
     final message = await widget.onSubmit(code);
     if (!mounted) return;
     setState(() {
@@ -177,22 +96,54 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
     });
   }
 
-  Future<String?> _adminPassword(String code) async {
+  /// True when [code] may sign in. Admins first get a password field.
+  Future<bool> _checkAdmin(String code) async {
     await AppConstDirectory.ensure();
-    if (!mounted) return 'Sign in again.';
-    if (!AppConst.isAdmin(code)) return null;
-    if (AppConst.adminPassword.isEmpty) return 'Admin password is not set.';
-    final password = await askAdminPassword(context);
-    if (!mounted) return 'Sign in again.';
-    if (password == null || password != AppConst.adminPassword) {
-      return 'Wrong password.';
+    if (!mounted) return false;
+    String? problem;
+    var ask = false;
+    if (_code.text.trim() != code) {
+      // The ID was edited while settings were loading.
+      setState(() => _busy = false);
+      return false;
     }
-    return null;
+    if (!AppConst.isAdmin(code)) {
+      if (_passwordFor != null) setState(_hidePassword);
+      return true;
+    }
+    if (AppConst.adminPassword.isEmpty) {
+      _hidePassword();
+      problem = 'Admin password is not set.';
+    } else if (_passwordFor != code) {
+      _password.clear();
+      _passwordFor = code;
+      ask = true;
+    } else if (_password.text != AppConst.adminPassword) {
+      problem = 'Wrong password.';
+      ask = true;
+    } else {
+      return true;
+    }
+    setState(() {
+      _busy = false;
+      _message = problem;
+    });
+    if (ask) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _passwordFor != null) _passwordFocus.requestFocus();
+      });
+    }
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
-    final ready = _code.text.trim().length > 2;
+    final asking = _passwordFor != null;
+    final ready =
+        _code.text.trim().length > 2 && (!asking || _password.text.isNotEmpty);
+    final desktop =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows;
     return Material(
       color: AlphaColors.black,
       child: SafeArea(
@@ -218,7 +169,7 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
-                      'Who is punching in?',
+                      desktop ? 'Who is signing in?' : 'Who is punching in?',
                       style: AlphaType.display(40),
                     ),
                   ),
@@ -235,6 +186,32 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
                     style: AlphaType.body(22, weight: FontWeight.w600),
                     decoration: const InputDecoration(hintText: 'ID'),
                   ),
+                  if (asking) ...[
+                    const SizedBox(height: 22),
+                    Text(
+                      'ADMIN PASSWORD',
+                      style: AlphaType.mark(
+                        11,
+                        color: AlphaColors.mist,
+                        tracking: 2,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _password,
+                      focusNode: _passwordFocus,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.done,
+                      style: AlphaType.body(22, weight: FontWeight.w600),
+                      decoration: const InputDecoration(hintText: 'Password'),
+                      onChanged: (_) => setState(() => _message = null),
+                      onSubmitted: (_) {
+                        if (_password.text.isNotEmpty) _continue();
+                      },
+                    ),
+                  ],
                   if (_tooShort || _message != null) ...[
                     const SizedBox(height: 10),
                     Text(

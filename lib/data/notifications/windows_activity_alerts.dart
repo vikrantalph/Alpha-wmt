@@ -7,6 +7,7 @@ import '../../app_const.dart';
 import '../firestore/activity_log.dart';
 import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
+import 'task_chat_link.dart';
 
 /// While the Windows or Mac app is running, new activity is shown as a local
 /// notification. Windows has no push. A running Mac can miss the system banner
@@ -79,6 +80,9 @@ class WindowsActivityAlerts {
     final owner = data['owner_id']?.toString().trim() ?? '';
     final ref = data['ref']?.toString().trim() ?? '';
     if (actor == me) return;
+
+    // Task chat mentions already show their own notification.
+    if (ref.startsWith(taskChatRef)) return;
 
     // A chat message already shows its own notification.
     if (kind == ActivityKind.mention.name && ref.startsWith(chatRef)) return;

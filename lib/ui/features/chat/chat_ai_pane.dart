@@ -11,6 +11,7 @@ import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import 'chat_message.dart';
 import '../../core/widgets/ai_markdown.dart';
+import '../../core/widgets/loading_dots.dart';
 
 /// Lets a message ask the chat to open the AI helper beside the conversation.
 class ChatAiScope extends InheritedWidget {
@@ -696,23 +697,7 @@ class _ChatAiPaneState extends State<ChatAiPane> {
                       ),
                     )
                   else
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AlphaColors.mist,
-                            ),
-                          ),
-                          SizedBox(width: 10),
-                          Text('Thinking…'),
-                        ],
-                      ),
-                    ),
+                    const TypingBubble(label: 'Thinking'),
                 ],
                 if (_error != null)
                   Padding(

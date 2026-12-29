@@ -25,6 +25,8 @@ class ProjectFile {
     this.size = 0,
     this.label = '',
     this.note = '',
+    this.addedById = '',
+    this.addedByName = '',
   });
 
   /// The file name on disk.
@@ -37,12 +39,18 @@ class ProjectFile {
 
   final String note;
 
+  /// Who added the file from the Related files panel.
+  final String addedById;
+  final String addedByName;
+
   Map<String, Object?> toMap() => {
     'name': name,
     'url': url,
     'size': size,
     'label': label,
     if (note.isNotEmpty) 'note': note,
+    if (addedById.isNotEmpty) 'added_by_id': addedById,
+    if (addedByName.isNotEmpty) 'added_by_name': addedByName,
   };
 
   static ProjectFile? fromMap(Object? raw) {
@@ -57,6 +65,8 @@ class ProjectFile {
       size: size is num ? size.toInt() : 0,
       label: raw['label']?.toString().trim() ?? '',
       note: raw['note']?.toString().trim() ?? '',
+      addedById: raw['added_by_id']?.toString().trim() ?? '',
+      addedByName: raw['added_by_name']?.toString().trim() ?? '',
     );
   }
 }
@@ -112,6 +122,22 @@ class ProjectRecord {
     'handled_by_id': handledById,
     'handled_by_name': handledByName,
   };
+
+  ProjectRecord withFiles(List<ProjectFile> files) => ProjectRecord(
+    id: id,
+    name: name,
+    companyId: companyId,
+    company: company,
+    client: client,
+    type: type,
+    description: description,
+    files: files,
+    createdAt: createdAt,
+    createdById: createdById,
+    createdByName: createdByName,
+    handledById: handledById,
+    handledByName: handledByName,
+  );
 
   static ProjectRecord fromMap(Map<dynamic, dynamic> raw) {
     final files = raw['files'];
@@ -254,7 +280,17 @@ abstract final class ProjectDirectory {
               : current.id.isEmpty &&
                     current.name.toLowerCase() == previous.name.toLowerCase();
           if (same && !replaced) {
-            records.add(record.toMap());
+            // Keep files other people added after [previous] was read.
+            final known = {
+              for (final file in [...previous.files, ...record.files]) file.url,
+            };
+            records.add(
+              record.withFiles([
+                ...record.files,
+                for (final file in current.files)
+                  if (!known.contains(file.url)) file,
+              ]).toMap(),
+            );
             replaced = true;
           } else {
             records.add(current.toMap());
@@ -304,6 +340,46 @@ abstract final class ProjectDirectory {
     }
     lastUpdated = record;
     await loadProjects();
+  }
+
+  /// Adds [files] to the latest saved copy of [project].
+  static Future<ProjectRecord> addFiles(
+    ProjectRecord project,
+    List<ProjectFile> files,
+  ) {
+    return FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(_projects);
+      final rawRecords = snapshot.data()?['records'];
+      final records = <Map<String, Object?>>[];
+      ProjectRecord? updated;
+      if (rawRecords is List) {
+        for (final item in rawRecords) {
+          if (item is! Map) continue;
+          final current = ProjectRecord.fromMap(item);
+          final same = project.id.isNotEmpty
+              ? current.id == project.id
+              : current.name.toLowerCase() == project.name.toLowerCase();
+          if (same && updated == null) {
+            updated = current.withFiles([...current.files, ...files]);
+            records.add({
+              ...Map<String, Object?>.from(item),
+              'files': updated.toMap()['files'],
+            });
+          } else {
+            records.add(Map<String, Object?>.from(item));
+          }
+        }
+      }
+      if (updated == null) {
+        if (project.id.isNotEmpty) {
+          throw StateError('The project no longer exists.');
+        }
+        updated = project.withFiles(files);
+        records.add(updated.toMap());
+      }
+      transaction.set(_projects, {'records': records}, SetOptions(merge: true));
+      return updated;
+    });
   }
 
   /// The project most recently saved by an edit.

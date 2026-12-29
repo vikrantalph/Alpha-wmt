@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../app_const.dart';
 import '../../data/api/studio_api.dart';
 import '../../data/chat/chat_directory.dart';
+import '../../data/music/music_controller.dart';
 import '../../data/firestore/activity_log.dart';
 import '../../data/firestore/office_directory.dart';
 import '../../data/firestore/task_directory.dart';
@@ -38,6 +39,9 @@ class SessionController extends ChangeNotifier {
   final SessionStore _store;
   String? savedEmployeeId;
   ChatDirectory? chat;
+
+  /// Desktop music, kept here so it plays across tabs.
+  MusicController? music;
 
   static const mockLocationMessage =
       'Mock location detected. Blocked for 10 days or please contact to HR department.';
@@ -260,6 +264,8 @@ class SessionController extends ChangeNotifier {
 
   void selectTab(StudioTab value) {
     if (tab == value) return;
+    // Leaving chat closes the open room, so coming back starts fresh.
+    if (tab == StudioTab.chat) chat?.closeRoom();
     tab = value;
     notifyListeners();
     // Activity marks itself seen after the list loads, like chat.
@@ -489,12 +495,16 @@ class SessionController extends ChangeNotifier {
     if (current != null && current.me == chatKey(id)) return;
     current?.dispose();
     chat = ChatDirectory(meId: id, meName: account.name)..start();
+    music?.dispose();
+    music = MusicController(meId: id, myName: account.name);
     notifyListeners();
   }
 
   void _stopChat() {
     chat?.dispose();
     chat = null;
+    music?.dispose();
+    music = null;
   }
 
   Future<void> signOut() async {

@@ -20,7 +20,7 @@ write_xcconfig() {
   encoded=$(printf 'GEMINI_API_KEY=%s' "$KEY" | base64 | tr -d '\n')
   cat > "$dest" <<EOF
 // Generated from secrets/gemini_api_key. Do not commit.
-DART_DEFINES=\$(DART_DEFINES),$encoded
+DART_DEFINES=$encoded
 EOF
 }
 

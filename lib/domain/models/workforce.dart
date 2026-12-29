@@ -1,6 +1,17 @@
 import '../../app_const.dart';
 
-enum StudioTab { floor, tasks, projects, time, you, chat, rating, activity, ai }
+enum StudioTab {
+  floor,
+  tasks,
+  projects,
+  time,
+  you,
+  chat,
+  rating,
+  activity,
+  ai,
+  tools,
+}
 
 enum TaskFilter { all, open, done, previous, upcoming }
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../app_const.dart';
 import '../notifications/notification_sender.dart';
+import '../notifications/task_chat_link.dart';
 import 'app_const_directory.dart';
 import 'office_directory.dart';
 
@@ -168,6 +169,8 @@ class ActivityLog {
   /// Punch in is already sent to admins by the punch alert.
   static Future<void> _notify(List<ActivityEntry> entries) async {
     for (final entry in entries) {
+      // The task chat notifies the mentioned person itself.
+      if (entry.ref.startsWith(taskChatRef)) continue;
       if (entry.kind == ActivityKind.punchIn) {
         // The person's own punch in is sent to admins by the punch alert.
         // A punch recorded by an admin for someone else goes to that person.

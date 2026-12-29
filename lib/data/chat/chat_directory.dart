@@ -10,6 +10,7 @@ import '../notifications/chat_alerts.dart';
 import '../notifications/studio_alerts.dart';
 import 'chat_files.dart';
 import 'chat_media.dart';
+import 'chat_pager.dart';
 import 'chat_store.dart';
 import 'message_log.dart';
 
@@ -28,17 +29,25 @@ const _maxFile = 1024 * 1024 * 1024;
 /// * `rooms/{id}/members/{employee}` lists who is in a private channel.
 /// * `messages/{room}/{pushId}` holds messages. Thread replies carry `thread_id`.
 /// * `files/{room}/{id}` holds attachments, read only when shown.
+/// * `hidden/{employee}/{room}/{messageId}` notes messages hidden for one person.
 /// * `presence/{employee}` is present while that person is online.
 ///
 /// Each person keeps three listeners: channels, their inbox, and presence.
 /// An open room adds one more that asks only for changes after the cached
 /// watermark, so cached messages are never read again.
 class ChatDirectory extends ChangeNotifier {
-  ChatDirectory({required String meId, required this.meName})
-    : me = chatKey(meId);
+  ChatDirectory({
+    required String meId,
+    required this.meName,
+    this.readOnly = false,
+  }) : me = chatKey(meId);
 
   final String me;
   final String meName;
+
+  /// An admin looking at [me]'s chats. Nothing is written, cached, or
+  /// announced, and [me] is not marked online.
+  final bool readOnly;
 
   final Map<String, ChatRoom> _channels = {};
 
@@ -83,12 +92,26 @@ class ChatDirectory extends ChangeNotifier {
   DatabaseReference _messages(String roomId) =>
       _root.child('messages').child(roomId);
 
-  List<ChatRoom> get channels =>
-      [..._channels.values, ..._directs.values.where((room) => room.isPrivate)]
-        ..sort((a, b) => a.name.compareTo(b.name));
+  List<ChatRoom> get _allRooms => [..._channels.values, ..._directs.values];
+
+  @protected
+  void seedRooms(List<ChatRoom> rooms) {
+    for (final room in rooms) {
+      (room.kind == ChatKind.channel ? _channels : _directs)[room.id] = room;
+    }
+  }
+
+  bool _inDates(ChatRoom room) => dates == null || _matched.contains(room.id);
+
+  List<ChatRoom> get channels => [
+    for (final room in _allRooms)
+      if (room.isChannel && _inDates(room)) room,
+  ]..sort((a, b) => a.name.compareTo(b.name));
 
   List<ChatRoom> get directs {
-    final list = _directs.values.where((room) => !room.isPrivate).toList();
+    final list = _directs.values
+        .where((room) => !room.isPrivate && _inDates(room))
+        .toList();
     final pending = opened;
     if (pending != null &&
         !pending.isChannel &&
@@ -99,6 +122,7 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   bool isUnread(ChatRoom room) {
+    if (readOnly) return false;
     if (room.id == openId && foreground) return false;
     final mark = _marks[room.id] ?? 0;
     final message = room.lastSender != me && room.lastRev > mark;
@@ -116,6 +140,7 @@ class ChatDirectory extends ChangeNotifier {
 
   /// True when a thread under [message] got replies since this room was last read.
   bool hasNewReplies(ChatMessage message) {
+    if (readOnly) return false;
     if (message.replyCount == 0 || message.lastReplyAt == 0) return false;
     if (_readThreads.contains(message.id)) return false;
     return message.lastReplyAt > _openedMark;
@@ -138,6 +163,7 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   Future<void> start() async {
+    if (readOnly) return _startViewing();
     _hiddenForMe.addAll(await ChatStore.loadHidden(me));
     final state = await ChatStore.loadState(me);
     for (final room in state.rooms) {
@@ -186,6 +212,66 @@ class ChatDirectory extends ChangeNotifier {
         }, onError: _readError),
       );
     unawaited(_ensureGeneral());
+    unawaited(_shareHidden(_hiddenForMe));
+  }
+
+  void _startViewing() {
+    void failed(Object failure, StackTrace stack) {
+      _readError(failure, stack);
+      ready = true;
+      error = 'Chats could not be loaded.';
+      _notify();
+    }
+
+    _subs
+      ..add(
+        _root.child('channels').onValue.listen((event) {
+          _fill(_channels, event.snapshot, ChatRoom.fromChannel);
+        }, onError: failed),
+      )
+      ..add(
+        _root.child('inbox').child(me).onValue.listen((event) {
+          ready = true;
+          _fill(_directs, event.snapshot, ChatRoom.fromInbox);
+        }, onError: failed),
+      )
+      ..add(
+        _root.child('presence').onValue.listen((event) {
+          online
+            ..clear()
+            ..addAll([for (final child in event.snapshot.children) ?child.key]);
+          _notify();
+        }, onError: _readError),
+      );
+  }
+
+  void _fill(
+    Map<String, ChatRoom> rooms,
+    DataSnapshot snapshot,
+    ChatRoom? Function(String id, Object? value) read,
+  ) {
+    final current = openId;
+    final had = current != null && rooms.containsKey(current);
+    rooms.clear();
+    for (final child in snapshot.children) {
+      final room = read(child.key ?? '', child.value);
+      if (room != null) rooms[room.id] = room;
+    }
+    if (had) {
+      final room = rooms[current];
+      if (room == null) {
+        closeRoom();
+      } else {
+        opened = room;
+      }
+    }
+    _notify();
+    final range = dates;
+    if (range == null) return;
+    for (final room in rooms.values) {
+      if (range.holds(room.lastRev)) _checked.remove(room.id);
+    }
+    unawaited(_matchRooms());
   }
 
   Future<void> _ensureGeneral() async {
@@ -300,7 +386,11 @@ class ChatDirectory extends ChangeNotifier {
 
   Future<void> openRoom(ChatRoom room) async {
     if (openId == room.id) return;
+    final closes = _closes;
     await _cancelRoom();
+    if (readOnly && _disposed) return;
+    if (closes != _closes) return;
+    pager = null;
     openId = room.id;
     opened = room;
     threadId = null;
@@ -320,6 +410,8 @@ class ChatDirectory extends ChangeNotifier {
         }, onError: _readError),
       );
     }
+
+    if (readOnly) return _openPaged(room.id);
 
     final cached = await ChatStore.loadLog(me, room.id);
     if (openId != room.id) return;
@@ -358,6 +450,190 @@ class ChatDirectory extends ChangeNotifier {
     _roomSubs
       ..add(changes.onChildAdded.listen((e) => _onMessage(room.id, e)))
       ..add(changes.onChildChanged.listen((e) => _onMessage(room.id, e)));
+  }
+
+  /// Pages of the open room in a view-only desk.
+  ChatPager? pager;
+  bool loadingPage = false;
+
+  /// Limits viewed messages to these days. Stays on across rooms.
+  ChatDates? dates;
+
+  Future<void> _openPaged(String roomId) {
+    _hiddenForMe.clear();
+    _roomSubs.add(
+      _root.child('hidden/$me/$roomId').onValue.listen((event) {
+        if (openId != roomId) return;
+        _hiddenForMe
+          ..clear()
+          ..addAll([
+            for (final child in event.snapshot.children)
+              if (child.key != null) '$roomId/${child.key}',
+          ]);
+        _notify();
+      }, onError: _readError),
+    );
+    return loadPages(roomId);
+  }
+
+  /// Reads rows for the view-only pages.
+  @protected
+  Future<List<ChatRow>> fetchRows(
+    String roomId, {
+    String? from,
+    String? before,
+    required int limit,
+  }) async {
+    Query query = _messages(roomId).orderByKey();
+    if (from != null) query = query.startAt(from);
+    if (before != null) query = query.endBefore(before);
+    final snap = await query.limitToLast(limit).get();
+    return [
+      for (final child in snap.children)
+        (
+          key: child.key ?? '',
+          message: ChatMessage.fromDatabase(
+            child.key ?? '',
+            child.value,
+            roomId: roomId,
+          ),
+        ),
+    ];
+  }
+
+  @protected
+  Future<void> loadPages(String roomId) {
+    final next = ChatPager(
+      ({from, before, required limit}) =>
+          fetchRows(roomId, from: from, before: before, limit: limit),
+      dates: dates,
+      size: _page,
+    );
+    pager = next;
+    log = MessageLog();
+    threadId = null;
+    loadingPage = false;
+    return _turnPage(next.first);
+  }
+
+  Future<void> _turnPage(Future<void> Function() turn) async {
+    final current = pager;
+    if (current == null || loadingPage) return;
+    loadingPage = true;
+    error = null;
+    _notify();
+    try {
+      await turn();
+      if (pager != current) return;
+      _showPage(current);
+    } on Object catch (failure, stack) {
+      debugPrint('Messages were not read: $failure\n$stack');
+      if (pager == current) error = 'Messages could not be loaded.';
+    } finally {
+      if (pager == current) {
+        loadingPage = false;
+        _notify();
+      }
+    }
+  }
+
+  void _showPage(ChatPager current) {
+    threadId = null;
+    log = MessageLog();
+    for (final message in current.page) {
+      log.upsert(message);
+    }
+  }
+
+  Future<void> olderPage() async {
+    final current = pager;
+    if (current != null) await _turnPage(current.older);
+  }
+
+  Future<void> retryPage() async {
+    final current = pager;
+    if (current != null) await _turnPage(current.first);
+  }
+
+  void newerPage() {
+    final current = pager;
+    if (current == null || loadingPage) return;
+    current.newer();
+    error = null;
+    _showPage(current);
+    _notify();
+  }
+
+  /// Rooms with messages inside [dates], and rooms already checked.
+  final Set<String> _matched = {};
+  final Set<String> _checked = {};
+  int _searching = 0;
+  bool searchFailed = false;
+
+  bool get searchingDates => _searching > 0;
+
+  Future<void> filterDates(ChatDates? value) async {
+    dates = value;
+    _matched.clear();
+    _checked.clear();
+    _searching = 0;
+    searchFailed = false;
+    final roomId = openId;
+    final search = _matchRooms();
+    if (roomId != null) await loadPages(roomId);
+    await search;
+  }
+
+  Future<void> _matchRooms() async {
+    final range = dates;
+    if (range == null) return _notify();
+    final todo = [
+      for (final room in _allRooms)
+        if (_checked.add(room.id)) room,
+    ];
+    if (todo.isEmpty) return _notify();
+    _searching++;
+    _notify();
+    var next = 0;
+    Future<void> work() async {
+      while (next < todo.length && dates == range && !_disposed) {
+        final room = todo[next++];
+        try {
+          final found = await _hasMessages(room, range);
+          if (dates != range) return;
+          if (found) {
+            _matched.add(room.id);
+            _notify();
+          } else if (openId == room.id) {
+            error = null;
+            closeRoom();
+          }
+        } on Object catch (failure, stack) {
+          _readError(failure, stack);
+          if (dates != range) return;
+          _checked.remove(room.id);
+          searchFailed = true;
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 6; i++) work()]);
+    if (dates != range) return;
+    _searching--;
+    _notify();
+  }
+
+  Future<bool> _hasMessages(ChatRoom room, ChatDates range) async {
+    if (room.lastRev > 0 && range.holds(room.lastRev)) return true;
+    if (room.lastRev > 0 && room.lastRev < range.start) return false;
+    final probe = ChatPager(
+      ({from, before, required limit}) =>
+          fetchRows(room.id, from: from, before: before, limit: limit),
+      dates: range,
+      size: 1,
+    );
+    await probe.first();
+    return probe.page.isNotEmpty;
   }
 
   void _onMessage(String roomId, DatabaseEvent event) {
@@ -440,8 +716,13 @@ class ChatDirectory extends ChangeNotifier {
     _notify();
   }
 
+  int _closes = 0;
+
   void closeRoom() {
+    _closes++;
     unawaited(_cancelRoom());
+    pager = null;
+    loadingPage = false;
     openId = null;
     opened = null;
     threadId = null;
@@ -468,7 +749,7 @@ class ChatDirectory extends ChangeNotifier {
     required String name,
   }) async {
     final peer = chatKey(employeeId);
-    if (peer.isEmpty || peer == me) return;
+    if (readOnly || peer.isEmpty || peer == me) return;
     final id = directRoomId(me, peer);
     final room =
         _directs[id] ??
@@ -485,6 +766,7 @@ class ChatDirectory extends ChangeNotifier {
     bool private = false,
     Map<String, String> invite = const {},
   }) async {
+    if (readOnly) return 'This chat is view only.';
     final slug = channelSlug(name);
     if (slug.isEmpty) return 'Use letters or numbers.';
     if (private) return _createPrivate(slug, topic.trim(), invite);
@@ -631,7 +913,7 @@ class ChatDirectory extends ChangeNotifier {
 
   /// Copies [message] text and/or file into [target] as a new message from me.
   Future<void> forward(ChatMessage message, ChatRoom target) async {
-    if (message.deleted || message.system) return;
+    if (message.removed || message.system) return;
     final text = message.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     if (text.trim().isEmpty && !message.hasMedia) return;
     await _guard('The message was not forwarded.', () async {
@@ -687,6 +969,7 @@ class ChatDirectory extends ChangeNotifier {
     String? inThread,
     int quality = 50,
   }) async {
+    if (readOnly) return;
     final room = opened;
     final source = File(path);
     if (room == null || !await source.exists()) return;
@@ -766,7 +1049,7 @@ class ChatDirectory extends ChangeNotifier {
 
   Future<void> edit(ChatMessage message, String raw) async {
     final text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
-    if (message.senderId != me || message.deleted || text.isEmpty) return;
+    if (message.senderId != me || message.removed || text.isEmpty) return;
     if (text == message.text) return;
     final path = 'messages/${message.roomId}/${message.id}';
     await _guard('The message was not edited.', () async {
@@ -804,7 +1087,7 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   Future<void> react(ChatMessage message, String emoji) async {
-    if (message.deleted) return;
+    if (message.removed) return;
     final mine = message.reactions[emoji]?.contains(me) ?? false;
     final path = 'messages/${message.roomId}/${message.id}';
     await _guard('The reaction was not saved.', () {
@@ -820,10 +1103,54 @@ class ChatDirectory extends ChangeNotifier {
   String _hiddenKey(ChatMessage message) => '${message.roomId}/${message.id}';
 
   /// Hidden messages stay on the server and are only left out of the view.
-  bool isHidden(ChatMessage message) =>
+  /// Viewers still see them.
+  bool isHidden(ChatMessage message) => !readOnly && _wasDeleted(message);
+
+  /// True when a viewer is looking at a message its owner cannot see.
+  bool showsDeleted(ChatMessage message) => readOnly && _wasDeleted(message);
+
+  bool _wasDeleted(ChatMessage message) =>
       message.deleted ||
       message.hiddenForEveryone ||
       _hiddenForMe.contains(_hiddenKey(message));
+
+  /// Only the sender can delete a message for everyone.
+  bool canDeleteForEveryone(ChatMessage message) =>
+      !readOnly &&
+      message.senderId == me &&
+      !message.system &&
+      !message.removed;
+
+  /// What others read in place of a message deleted for everyone.
+  String? deletedNote(ChatMessage message) {
+    if (readOnly || !message.removed) return null;
+    final who = message.deletedByName.isNotEmpty
+        ? message.deletedByName
+        : message.deletedBy;
+    return who.isEmpty
+        ? 'This message was deleted'
+        : 'This message was deleted by $who';
+  }
+
+  /// Messages drawn in the conversation. Others see a placeholder for a
+  /// message deleted for everyone, and the person who deleted it sees nothing.
+  bool isShown(ChatMessage message) {
+    if (readOnly) return true;
+    if (_hiddenForMe.contains(_hiddenKey(message))) return false;
+    if (!message.removed) return true;
+    final by = message.deletedBy.isEmpty ? message.senderId : message.deletedBy;
+    return by != me;
+  }
+
+  List<ChatMessage> get shownTop => [
+    for (final message in log.top)
+      if (isShown(message)) message,
+  ];
+
+  List<ChatMessage> shownThread(String parentId) => [
+    for (final message in log.thread(parentId))
+      if (isShown(message)) message,
+  ];
 
   List<ChatMessage> get visibleTop => [
     for (final message in log.top)
@@ -837,18 +1164,39 @@ class ChatDirectory extends ChangeNotifier {
 
   /// Hides [message] on this device only. The server copy is kept.
   Future<void> deleteForMe(ChatMessage message) async {
+    if (readOnly) return;
     _hiddenForMe.add(_hiddenKey(message));
     _notify();
+    unawaited(_shareHidden([_hiddenKey(message)]));
     await ChatStore.saveHidden(me, _hiddenForMe);
+  }
+
+  /// Notes locally hidden messages on the server so admins can see them
+  /// marked as deleted.
+  Future<void> _shareHidden(Iterable<String> keys) async {
+    final updates = <String, Object?>{
+      for (final key in keys)
+        if (RegExp(r'^[^.$#\[\]/]+/[^.$#\[\]/]+$').hasMatch(key))
+          'hidden/$me/$key': true,
+    };
+    if (updates.isEmpty) return;
+    try {
+      await _root.update(updates);
+    } on Object catch (error, stack) {
+      debugPrint('Hidden messages were not noted: $error\n$stack');
+    }
   }
 
   /// Hides [message] for everyone by marking it. The message and its file
   /// stay on the server.
   Future<void> deleteForEveryone(ChatMessage message) async {
+    if (!canDeleteForEveryone(message)) return;
     final path = 'messages/${message.roomId}/${message.id}';
     await _guard('The message was not hidden.', () async {
       await _root.update({
         '$path/hidden_for_everyone': true,
+        '$path/deleted_by': me,
+        '$path/deleted_by_name': meName,
         '$path/rev': ServerValue.timestamp,
       });
     }, block: false);
@@ -861,6 +1209,7 @@ class ChatDirectory extends ChangeNotifier {
     Future<void> Function() work, {
     bool block = true,
   }) async {
+    if (readOnly) return;
     if (block) sending = true;
     error = null;
     _notify();
@@ -980,6 +1329,7 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   void _queueLog(String roomId) {
+    if (readOnly) return;
     _saveLog?.cancel();
     final current = log;
     _saveLog = Timer(const Duration(milliseconds: 400), () {
@@ -988,6 +1338,7 @@ class ChatDirectory extends ChangeNotifier {
   }
 
   void _queueState() {
+    if (readOnly) return;
     _saveState?.cancel();
     _saveState = Timer(const Duration(milliseconds: 600), () {
       unawaited(
@@ -1007,7 +1358,7 @@ class ChatDirectory extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    StudioAlerts.chatReady = false;
+    if (!readOnly) StudioAlerts.chatReady = false;
     for (final sub in [..._subs, ..._roomSubs]) {
       unawaited(sub.cancel());
     }
@@ -1026,7 +1377,9 @@ class ChatDirectory extends ChangeNotifier {
     }
     _saveLog?.cancel();
     _saveState?.cancel();
-    unawaited(_root.child('presence').child(me).remove().catchError((_) {}));
+    if (!readOnly) {
+      unawaited(_root.child('presence').child(me).remove().catchError((_) {}));
+    }
     super.dispose();
   }
 }

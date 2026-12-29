@@ -104,6 +104,8 @@ class PeopleDialog extends StatefulWidget {
     required this.me,
     this.title = 'NEW MESSAGE',
     this.exclude = const {},
+    this.includeBlocked = false,
+    this.showClose = false,
   });
 
   final List<OfficePerson> people;
@@ -112,6 +114,8 @@ class PeopleDialog extends StatefulWidget {
 
   /// Chat keys of people who should not be offered.
   final Set<String> exclude;
+  final bool includeBlocked;
+  final bool showClose;
 
   @override
   State<PeopleDialog> createState() => _PeopleDialogState();
@@ -126,7 +130,7 @@ class _PeopleDialogState extends State<PeopleDialog> {
     final shown = [
       for (final person in widget.people)
         if (person.employeeId.trim().toUpperCase() != widget.me &&
-            !person.blocked &&
+            (widget.includeBlocked || !person.blocked) &&
             !widget.exclude.contains(person.employeeId.trim().toUpperCase()) &&
             (query.isEmpty ||
                 person.name.toLowerCase().contains(query) ||
@@ -147,7 +151,29 @@ class _PeopleDialogState extends State<PeopleDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(widget.title, style: AlphaType.mark(12, tracking: 1.4)),
+              if (widget.showClose)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        style: AlphaType.mark(12, tracking: 1.4),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.of(context).pop(),
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(
+                        Icons.close,
+                        size: 20,
+                        color: AlphaColors.white,
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(widget.title, style: AlphaType.mark(12, tracking: 1.4)),
               const SizedBox(height: 12),
               TextField(
                 autofocus: true,
@@ -168,9 +194,11 @@ class _PeopleDialogState extends State<PeopleDialog> {
                         itemCount: shown.length,
                         itemBuilder: (context, index) {
                           final person = shown[index];
-                          final detail = person.department.isEmpty
-                              ? person.employeeId
-                              : '${person.employeeId} · ${person.department}';
+                          final detail = [
+                            person.employeeId,
+                            if (person.department.isNotEmpty) person.department,
+                            if (person.blocked) 'Blocked',
+                          ].join(' · ');
                           return ListTile(
                             title: Text(person.name, style: AlphaType.body(15)),
                             subtitle: Text(
@@ -326,8 +354,8 @@ class _ChannelDialogState extends State<ChannelDialog> {
                 title: Text('Make private', style: AlphaType.body(15)),
                 subtitle: Text(
                   _private
-                      ? 'Only invited people can see it. Members can add or '
-                            'remove people.'
+                      ? 'Only invited people and admins can see it. Members '
+                            'can add or remove people.'
                       : 'Everyone can find and read it.',
                   style: AlphaType.body(12, color: AlphaColors.mist),
                 ),
@@ -398,8 +426,8 @@ class MembersDialog extends StatelessWidget {
     required this.members,
     required this.online,
     required this.me,
-    required this.onAdd,
-    required this.onRemove,
+    this.onAdd,
+    this.onRemove,
   });
 
   final String name;
@@ -409,8 +437,10 @@ class MembersDialog extends StatelessWidget {
   final Map<String, String> Function() members;
   final Set<String> Function() online;
   final String me;
-  final VoidCallback onAdd;
-  final void Function(String id, String name) onRemove;
+
+  /// Null when the list is view only.
+  final VoidCallback? onAdd;
+  final void Function(String id, String name)? onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -461,16 +491,17 @@ class MembersDialog extends StatelessWidget {
                     style: AlphaType.mark(11, tracking: 1.4),
                   ),
                   const SizedBox(height: 8),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      backgroundColor: AlphaColors.white,
-                      foregroundColor: AlphaColors.black,
-                      child: Icon(Icons.person_add_alt, size: 18),
+                  if (onAdd != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const CircleAvatar(
+                        backgroundColor: AlphaColors.white,
+                        foregroundColor: AlphaColors.black,
+                        child: Icon(Icons.person_add_alt, size: 18),
+                      ),
+                      title: Text('Add people', style: AlphaType.body(15)),
+                      onTap: onAdd,
                     ),
-                    title: Text('Add people', style: AlphaType.body(15)),
-                    onTap: onAdd,
-                  ),
                   const Divider(color: AlphaColors.line, height: 1),
                   Expanded(
                     child: ListView(
@@ -495,17 +526,20 @@ class MembersDialog extends StatelessWidget {
                                     : AlphaColors.mist,
                               ),
                             ),
-                            trailing: TextButton(
-                              onPressed: () => onRemove(entry.key, entry.value),
-                              child: Text(
-                                entry.key == me ? 'LEAVE' : 'REMOVE',
-                                style: AlphaType.mark(
-                                  11,
-                                  color: AlphaColors.mist,
-                                  tracking: 1.2,
-                                ),
-                              ),
-                            ),
+                            trailing: onRemove == null
+                                ? null
+                                : TextButton(
+                                    onPressed: () =>
+                                        onRemove!(entry.key, entry.value),
+                                    child: Text(
+                                      entry.key == me ? 'LEAVE' : 'REMOVE',
+                                      style: AlphaType.mark(
+                                        11,
+                                        color: AlphaColors.mist,
+                                        tracking: 1.2,
+                                      ),
+                                    ),
+                                  ),
                           ),
                       ],
                     ),

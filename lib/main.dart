@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'app.dart';
+import 'data/api/trusted_roots.dart';
 import 'data/chat/chat_directory.dart';
 import 'data/notifications/agency_push.dart';
 import 'firebase_desktop.dart';
@@ -16,6 +17,7 @@ export 'app.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  TrustedRoots.install();
   try {
     await Firebase.initializeApp(options: windowsFirebaseOptions());
     // Keep previously loaded data on the device so it can be shown offline.

@@ -69,6 +69,7 @@ dependencies:
   markdown_quill: ^4.3.0
   markdown: ^7.4.0
   ntp: ^2.0.0
+  audioplayers: ^6.8.1
 
 dev_dependencies:
   flutter_test:

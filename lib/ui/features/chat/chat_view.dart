@@ -18,13 +18,17 @@ import 'chat_ai_pane.dart';
 import 'chat_dialogs.dart';
 import 'chat_link_pane.dart';
 import 'chat_message.dart';
+import 'chat_viewer.dart';
 
 const _groupGap = 5 * 60 * 1000;
 
 class ChatView extends StatefulWidget {
-  const ChatView({super.key, required this.desk});
+  const ChatView({super.key, required this.desk, this.adminId});
 
   final ChatDirectory desk;
+
+  /// Set when the signed-in person is an admin, who may view others' chats.
+  final String? adminId;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -220,6 +224,18 @@ class _ChatViewState extends State<ChatView> {
     await desk.startDirect(employeeId: picked.employeeId, name: picked.name);
   }
 
+  bool _openingViewer = false;
+
+  Future<void> _viewChats(String adminId) async {
+    if (_openingViewer) return;
+    _openingViewer = true;
+    try {
+      await openChatViewer(context, adminId: adminId, people: _loadPeople());
+    } finally {
+      _openingViewer = false;
+    }
+  }
+
   Future<List<OfficePerson>> _loadPeople() async {
     try {
       _people ??= await OfficeDirectory.people();
@@ -248,6 +264,18 @@ class _ChatViewState extends State<ChatView> {
   }
 
   Future<void> _showMembers(ChatRoom room) async {
+    if (desk.readOnly) {
+      return showDialog<void>(
+        context: context,
+        builder: (context) => MembersDialog(
+          name: room.name,
+          listenable: desk,
+          members: () => desk.members,
+          online: () => desk.online,
+          me: '',
+        ),
+      );
+    }
     final people = await _loadPeople();
     if (!mounted) return;
     await showDialog<void>(
@@ -330,6 +358,7 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   Widget build(BuildContext context) {
+    final adminId = widget.adminId;
     return ChatAiScope(
       open: _openAi,
       child: ChatLinkScope(
@@ -341,13 +370,16 @@ class _ChatViewState extends State<ChatView> {
               final width = constraints.maxWidth;
               final sidebar = _Sidebar(
                 desk: desk,
-                onNewDirect: _newDirect,
-                onNewChannel: _newChannel,
+                onNewDirect: desk.readOnly ? null : _newDirect,
+                onNewChannel: desk.readOnly ? null : _newChannel,
+                onViewChats: adminId == null || desk.readOnly
+                    ? null
+                    : () => _viewChats(adminId),
               );
               final room = desk.opened;
               final parent = desk.threadParent;
               final conversation = room == null
-                  ? const _Welcome()
+                  ? _Welcome(desk: desk)
                   : _Conversation(
                       key: ValueKey(room.id),
                       desk: desk,
@@ -436,11 +468,13 @@ class _Sidebar extends StatefulWidget {
     required this.desk,
     required this.onNewDirect,
     required this.onNewChannel,
+    this.onViewChats,
   });
 
   final ChatDirectory desk;
-  final VoidCallback onNewDirect;
-  final VoidCallback onNewChannel;
+  final VoidCallback? onNewDirect;
+  final VoidCallback? onNewChannel;
+  final VoidCallback? onViewChats;
 
   @override
   State<_Sidebar> createState() => _SidebarState();
@@ -458,6 +492,12 @@ class _SidebarState extends State<_Sidebar> {
     bool shown(ChatRoom room) =>
         query.isEmpty || room.name.toLowerCase().contains(query);
     final channels = desk.channels.where(shown).toList();
+    final filtered = desk.readOnly && desk.dates != null && query.isEmpty;
+    String? dated(String none) => !filtered
+        ? null
+        : desk.searchingDates
+        ? 'Loading…'
+        : none;
     final directs = desk.directs.where(shown).toList();
     return ColoredBox(
       color: AlphaColors.black,
@@ -465,7 +505,7 @@ class _SidebarState extends State<_Sidebar> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 18, 8, 10),
+            padding: EdgeInsets.fromLTRB(18, 18, 8, desk.readOnly ? 18 : 10),
             child: Row(
               children: [
                 Expanded(
@@ -476,15 +516,16 @@ class _SidebarState extends State<_Sidebar> {
                     style: AlphaType.body(17, weight: FontWeight.w800),
                   ),
                 ),
-                IconButton(
-                  tooltip: 'New message',
-                  onPressed: widget.onNewDirect,
-                  icon: const Icon(
-                    Icons.edit_square,
-                    size: 19,
-                    color: AlphaColors.white,
+                if (widget.onNewDirect != null)
+                  IconButton(
+                    tooltip: 'New message',
+                    onPressed: widget.onNewDirect,
+                    icon: const Icon(
+                      Icons.edit_square,
+                      size: 19,
+                      color: AlphaColors.white,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -523,11 +564,43 @@ class _SidebarState extends State<_Sidebar> {
               ),
             ),
           ),
+          if (widget.onViewChats != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: widget.onViewChats,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AlphaColors.white,
+                    side: const BorderSide(color: AlphaColors.line),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  icon: const Icon(Icons.visibility_outlined, size: 17),
+                  label: Text(
+                    'View chats',
+                    style: AlphaType.body(13, weight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ),
           const Divider(height: 1, color: AlphaColors.line),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(8, 10, 8, 16),
               children: [
+                if (desk.readOnly && desk.opened == null && desk.error != null)
+                  _Hint(desk.error!),
+                if (desk.searchFailed)
+                  TextButton(
+                    onPressed: () => desk.filterDates(desk.dates),
+                    child: Text(
+                      'Some chats could not be checked. Try again',
+                      style: AlphaType.body(13, color: AlphaColors.warning),
+                    ),
+                  ),
                 _SectionHeader(
                   label: 'Channels',
                   open: _channelsOpen,
@@ -546,7 +619,10 @@ class _SidebarState extends State<_Sidebar> {
                       onTap: () => desk.openRoom(room),
                     ),
                   if (channels.isEmpty)
-                    _Hint(desk.ready ? 'No channels match.' : 'Loading…'),
+                    _Hint(
+                      dated('No channel messages on these dates.') ??
+                          (desk.ready ? 'No channels match.' : 'Loading…'),
+                    ),
                 ],
                 const SizedBox(height: 14),
                 _SectionHeader(
@@ -568,9 +644,14 @@ class _SidebarState extends State<_Sidebar> {
                     ),
                   if (directs.isEmpty)
                     _Hint(
-                      query.isEmpty
-                          ? 'Start a conversation with the pencil.'
-                          : 'Nobody matches.',
+                      dated('No direct messages on these dates.') ??
+                          (query.isNotEmpty
+                              ? 'Nobody matches.'
+                              : !desk.readOnly
+                              ? 'Start a conversation with the pencil.'
+                              : desk.ready
+                              ? 'No direct messages yet.'
+                              : 'Loading…'),
                     ),
                 ],
               ],
@@ -608,7 +689,7 @@ class _SectionHeader extends StatelessWidget {
   final String label;
   final bool open;
   final VoidCallback onToggle;
-  final VoidCallback onAdd;
+  final VoidCallback? onAdd;
   final String addTip;
 
   @override
@@ -642,12 +723,13 @@ class _SectionHeader extends StatelessWidget {
             ),
           ),
         ),
-        IconButton(
-          tooltip: addTip,
-          onPressed: onAdd,
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.add, size: 18, color: AlphaColors.mist),
-        ),
+        if (onAdd != null)
+          IconButton(
+            tooltip: addTip,
+            onPressed: onAdd,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.add, size: 18, color: AlphaColors.mist),
+          ),
       ],
     );
   }
@@ -748,7 +830,9 @@ class _RoomTile extends StatelessWidget {
 }
 
 class _Welcome extends StatelessWidget {
-  const _Welcome();
+  const _Welcome({required this.desk});
+
+  final ChatDirectory desk;
 
   @override
   Widget build(BuildContext context) {
@@ -761,7 +845,13 @@ class _Welcome extends StatelessWidget {
             Text('Chat', style: AlphaType.display(52)),
             const SizedBox(height: 10),
             Text(
-              'Pick a channel or a person on the left.',
+              desk.searchingDates
+                  ? 'Finding chats on these dates…'
+                  : desk.dates != null &&
+                        desk.channels.isEmpty &&
+                        desk.directs.isEmpty
+                  ? 'No chats on these dates.'
+                  : 'Pick a channel or a person on the left.',
               textAlign: TextAlign.center,
               style: AlphaType.body(15, color: AlphaColors.mist),
             ),
@@ -781,7 +871,9 @@ class _DropZone extends StatefulWidget {
   });
 
   final String label;
-  final Future<void> Function(List<DropItem> files) onDrop;
+
+  /// Null turns dropping off.
+  final Future<void> Function(List<DropItem> files)? onDrop;
   final Widget child;
 
   @override
@@ -793,12 +885,14 @@ class _DropZoneState extends State<_DropZone> {
 
   @override
   Widget build(BuildContext context) {
+    final onDrop = widget.onDrop;
+    if (onDrop == null) return widget.child;
     return DropTarget(
       onDragEntered: (_) => setState(() => _over = true),
       onDragExited: (_) => setState(() => _over = false),
       onDragDone: (detail) {
         setState(() => _over = false);
-        widget.onDrop(detail.files);
+        onDrop(detail.files);
       },
       child: Stack(
         children: [
@@ -862,11 +956,11 @@ class _Conversation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final messages = desk.visibleTop;
+    final messages = desk.shownTop;
     final online = desk.online.contains(room.peerId);
     return _DropZone(
       label: 'Drop to attach to ${room.title}',
-      onDrop: onDrop,
+      onDrop: desk.readOnly ? null : onDrop,
       child: Column(
         children: [
           Container(
@@ -949,56 +1043,71 @@ class _Conversation extends StatelessWidget {
           Expanded(
             child: NotificationListener<ScrollNotification>(
               onNotification: (note) {
+                if (desk.readOnly) return false;
                 final metrics = note.metrics;
                 if (metrics.pixels >= metrics.maxScrollExtent - 240) {
                   desk.loadOlder();
                 }
                 return false;
               },
-              child: ListView.builder(
-                reverse: true,
-                padding: const EdgeInsets.only(top: 8, bottom: 8),
-                itemCount: messages.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == messages.length) {
-                    return _HistoryHead(
-                      room: room,
-                      loading: desk.loadingOlder,
-                      hasOlder: desk.log.hasOlder,
-                    );
-                  }
-                  final at = messages.length - 1 - index;
-                  final message = messages[at];
-                  final previous = at > 0 ? messages[at - 1] : null;
-                  return _Entry(
-                    message: message,
-                    previous: previous,
-                    desk: desk,
-                    onThread: () => desk.openThread(message),
-                  );
-                },
-              ),
+              child: desk.readOnly && messages.isEmpty
+                  ? ChatPageStatus(desk: desk)
+                  : ListView.builder(
+                      key: desk.readOnly
+                          ? ValueKey((desk.dates, desk.pager?.index))
+                          : null,
+                      reverse: true,
+                      padding: const EdgeInsets.only(top: 8, bottom: 8),
+                      itemCount: messages.length + 1,
+                      itemBuilder: (context, index) {
+                        if (index == messages.length) {
+                          if (desk.readOnly &&
+                              (desk.dates != null ||
+                                  (desk.pager?.hasOlder ?? false))) {
+                            return const SizedBox(height: 8);
+                          }
+                          return _HistoryHead(
+                            room: room,
+                            loading: desk.loadingOlder,
+                            hasOlder: desk.log.hasOlder,
+                            owner: desk.readOnly ? desk.meName : null,
+                          );
+                        }
+                        final at = messages.length - 1 - index;
+                        final message = messages[at];
+                        final previous = at > 0 ? messages[at - 1] : null;
+                        return _Entry(
+                          message: message,
+                          previous: previous,
+                          desk: desk,
+                          onThread: () => desk.openThread(message),
+                        );
+                      },
+                    ),
             ),
           ),
           if (desk.error != null) _ErrorLine(text: desk.error!),
-          ChatComposer(
-            controller: text,
-            hint: 'Message ${room.title}',
-            sending: desk.sending,
-            onSend: onSend,
-            onPick: onPick,
-            attachments: attachments,
-            onRemove: onRemove,
-            onQuality: (index, quality) {
-              if (index < 0 || index >= attachments.length) return;
-              attachments[index].quality = quality;
-              desk.refreshUploads();
-            },
-            uploads: [
-              for (final upload in desk.uploads)
-                if (upload.roomId == room.id && upload.inThread.isEmpty) upload,
-            ],
-          ),
+          if (desk.readOnly) ChatPageBar(desk: desk),
+          if (!desk.readOnly)
+            ChatComposer(
+              controller: text,
+              hint: 'Message ${room.title}',
+              sending: desk.sending,
+              onSend: onSend,
+              onPick: onPick,
+              attachments: attachments,
+              onRemove: onRemove,
+              onQuality: (index, quality) {
+                if (index < 0 || index >= attachments.length) return;
+                attachments[index].quality = quality;
+                desk.refreshUploads();
+              },
+              uploads: [
+                for (final upload in desk.uploads)
+                  if (upload.roomId == room.id && upload.inThread.isEmpty)
+                    upload,
+              ],
+            ),
         ],
       ),
     );
@@ -1029,8 +1138,12 @@ class _Entry extends StatelessWidget {
     final grouped =
         !newDay &&
         before.senderId == message.senderId &&
-        !before.deleted &&
+        !before.removed &&
+        !message.removed &&
         !before.system &&
+        // A deleted message keeps its own header for the tag.
+        !desk.showsDeleted(before) &&
+        !desk.showsDeleted(message) &&
         message.at - before.at < _groupGap;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1054,8 +1167,13 @@ class _Entry extends StatelessWidget {
             onReact: (emoji) => desk.react(message, emoji),
             onDelete: () => _confirmDelete(context, message),
             onEdit: (text) => desk.edit(message, text),
-            onForward: () => _forward(context, message),
-            onThread: onThread,
+            onForward: desk.readOnly ? null : () => _forward(context, message),
+            onThread: desk.readOnly && message.replyCount == 0
+                ? null
+                : onThread,
+            readOnly: desk.readOnly,
+            deletedTag: desk.showsDeleted(message),
+            deletedNote: desk.deletedNote(message),
             newReplies: onThread != null && desk.hasNewReplies(message),
           ),
       ],
@@ -1090,6 +1208,7 @@ class _Entry extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context, ChatMessage message) async {
+    final everyone = desk.canDeleteForEveryone(message);
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1103,7 +1222,10 @@ class _Entry extends StatelessWidget {
           style: AlphaType.body(18, weight: FontWeight.w800),
         ),
         content: Text(
-          'Hide it for yourself, or hide it for everyone in this conversation.',
+          everyone
+              ? 'Delete it for yourself, or for everyone in this conversation.'
+              : 'This removes the message from your view only. '
+                    'Others will still see it.',
           style: AlphaType.body(14, color: AlphaColors.mist),
         ),
         actions: [
@@ -1125,17 +1247,18 @@ class _Entry extends StatelessWidget {
               ),
             ),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop('everyone'),
-            child: Text(
-              'DELETE FROM EVERYONE',
-              style: AlphaType.mark(
-                12,
-                color: AlphaColors.warning,
-                tracking: 1.2,
+          if (everyone)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop('everyone'),
+              child: Text(
+                'DELETE FROM EVERYONE',
+                style: AlphaType.mark(
+                  12,
+                  color: AlphaColors.warning,
+                  tracking: 1.2,
+                ),
               ),
             ),
-          ),
         ],
       ),
     );
@@ -1149,7 +1272,11 @@ class _HistoryHead extends StatelessWidget {
     required this.room,
     required this.loading,
     required this.hasOlder,
+    this.owner,
   });
+
+  /// Whose chats an admin is viewing.
+  final String? owner;
 
   final ChatRoom room;
   final bool loading;
@@ -1199,10 +1326,14 @@ class _HistoryHead extends StatelessWidget {
           Text(
             room.isPrivate
                 ? 'This is the very beginning of the private ${room.name} channel. '
-                      'Only members can see it.'
+                      'Only members and admins can see it.'
                 : room.isChannel
                 ? 'This is the very beginning of the # ${room.name} channel.'
-                : 'This is the very beginning of your direct messages with ${room.name}.',
+                : owner != null
+                ? 'This is the very beginning of direct messages between '
+                      '$owner and ${room.name}.'
+                : 'This is the very beginning of your direct messages with ${room.name}. '
+                      'Admins can review work chats.',
             style: AlphaType.body(14, color: AlphaColors.mist),
           ),
         ],
@@ -1255,11 +1386,11 @@ class _ThreadPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final replies = desk.visibleThread(parent.id);
+    final replies = desk.shownThread(parent.id);
     final room = desk.opened;
     return _DropZone(
       label: 'Drop to attach to this reply',
-      onDrop: onDrop,
+      onDrop: desk.readOnly ? null : onDrop,
       child: ColoredBox(
         color: AlphaColors.black,
         child: Column(
@@ -1306,7 +1437,7 @@ class _ThreadPane extends StatelessWidget {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (!desk.isHidden(parent))
+                        if (desk.isShown(parent))
                           _Entry(message: parent, previous: null, desk: desk),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
@@ -1347,26 +1478,27 @@ class _ThreadPane extends StatelessWidget {
               ),
             ),
             if (desk.error != null) _ErrorLine(text: desk.error!),
-            ChatComposer(
-              controller: text,
-              hint: 'Reply…',
-              sending: desk.sending,
-              onSend: onSend,
-              onPick: onPick,
-              attachments: attachments,
-              onRemove: onRemove,
-              onQuality: (index, quality) {
-                if (index < 0 || index >= attachments.length) return;
-                attachments[index].quality = quality;
-                desk.refreshUploads();
-              },
-              uploads: [
-                for (final upload in desk.uploads)
-                  if (upload.roomId == parent.roomId &&
-                      upload.inThread == parent.id)
-                    upload,
-              ],
-            ),
+            if (!desk.readOnly)
+              ChatComposer(
+                controller: text,
+                hint: 'Reply…',
+                sending: desk.sending,
+                onSend: onSend,
+                onPick: onPick,
+                attachments: attachments,
+                onRemove: onRemove,
+                onQuality: (index, quality) {
+                  if (index < 0 || index >= attachments.length) return;
+                  attachments[index].quality = quality;
+                  desk.refreshUploads();
+                },
+                uploads: [
+                  for (final upload in desk.uploads)
+                    if (upload.roomId == parent.roomId &&
+                        upload.inThread == parent.id)
+                      upload,
+                ],
+              ),
           ],
         ),
       ),

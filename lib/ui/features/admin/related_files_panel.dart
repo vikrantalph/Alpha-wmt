@@ -11,12 +11,14 @@ class RelatedFilesPanel extends StatefulWidget {
     super.key,
     required this.project,
     required this.onChanged,
-    this.canAdd = true,
+    this.addedById = '',
+    this.addedByName = '',
   });
 
   final ProjectRecord project;
   final ValueChanged<ProjectRecord> onChanged;
-  final bool canAdd;
+  final String addedById;
+  final String addedByName;
 
   @override
   State<RelatedFilesPanel> createState() => _RelatedFilesPanelState();
@@ -28,6 +30,33 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
   final Map<String, double> _progress = {};
   bool _saving = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  /// Picks up files other people added since the project was opened.
+  Future<void> _refresh() async {
+    try {
+      final records = await ProjectDirectory.loadProjects();
+      if (!mounted || _saving) return;
+      for (final item in records) {
+        final same = _project.id.isNotEmpty
+            ? item.id == _project.id
+            : item.name.toLowerCase() == _project.name.toLowerCase();
+        if (!same) continue;
+        final before = _project.files.map((file) => file.url).join('|');
+        if (before == item.files.map((file) => file.url).join('|')) return;
+        setState(() => _project = item);
+        widget.onChanged(item);
+        return;
+      }
+    } on Object catch (error) {
+      debugPrint('Related files were not refreshed: $error');
+    }
+  }
 
   @override
   void dispose() {
@@ -77,6 +106,10 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
       setState(() => _error = 'Enter a name for ${unnamed.join(', ')}.');
       return;
     }
+    final labels = [for (final item in _pending) item.label.text.trim()];
+    final onChanged = widget.onChanged;
+    final addedById = widget.addedById;
+    final addedByName = widget.addedByName;
     setState(() {
       _saving = true;
       _error = null;
@@ -105,38 +138,15 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
             name: saved.name,
             url: saved.url,
             size: saved.size,
-            label: item.label.text.trim(),
+            label: labels[uploaded.length],
+            addedById: addedById,
+            addedByName: addedByName,
           ),
         );
       }
 
-      var current = _project;
-      final records = await ProjectDirectory.loadProjects();
-      for (final item in records) {
-        final same = current.id.isNotEmpty
-            ? item.id == current.id
-            : item.name.toLowerCase() == current.name.toLowerCase();
-        if (same) {
-          current = item;
-          break;
-        }
-      }
-      final updated = ProjectRecord(
-        id: current.id,
-        name: current.name,
-        companyId: current.companyId,
-        company: current.company,
-        client: current.client,
-        type: current.type,
-        description: current.description,
-        files: [...current.files, ...uploaded],
-        createdAt: current.createdAt,
-        createdById: current.createdById,
-        createdByName: current.createdByName,
-        handledById: current.handledById,
-        handledByName: current.handledByName,
-      );
-      await ProjectDirectory.updateProject(previous: current, record: updated);
+      final updated = await ProjectDirectory.addFiles(_project, uploaded);
+      onChanged(updated);
       if (!mounted) return;
       for (final file in _pending) {
         file.label.dispose();
@@ -147,7 +157,6 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
         _progress.clear();
         _saving = false;
       });
-      widget.onChanged(updated);
     } on Object catch (error) {
       debugPrint('Related files were not added: $error');
       if (!mounted) return;
@@ -186,66 +195,61 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
                 child: _SavedFile(file: file),
               ),
           const SizedBox(height: 8),
-          if (widget.canAdd)
-            Material(
-              color: Colors.transparent,
+          Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
               borderRadius: BorderRadius.circular(16),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: _saving ? null : _pickFiles,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 18,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AlphaColors.line),
-                    color: const Color(0xFF111111),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 42,
-                        height: 42,
-                        decoration: const BoxDecoration(
-                          color: AlphaColors.white,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.add, color: AlphaColors.black),
+              onTap: _saving ? null : _pickFiles,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 18,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AlphaColors.line),
+                  color: const Color(0xFF111111),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: const BoxDecoration(
+                        color: AlphaColors.white,
+                        shape: BoxShape.circle,
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Add more related files',
-                              style: AlphaType.body(
-                                15,
-                                weight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Assets, fonts, and other files. You can select more than one.',
-                              style: AlphaType.body(
-                                12,
-                                color: AlphaColors.mute,
-                              ),
-                            ),
-                          ],
-                        ),
+                      child: const Icon(Icons.add, color: AlphaColors.black),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            files.isEmpty
+                                ? 'Add related files'
+                                : 'Add more related files',
+                            style: AlphaType.body(15, weight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Assets, fonts, and other files. You can select more than one.',
+                            style: AlphaType.body(12, color: AlphaColors.mute),
+                          ),
+                        ],
                       ),
-                      const Icon(
-                        Icons.upload_file_outlined,
-                        color: AlphaColors.mist,
-                      ),
-                    ],
-                  ),
+                    ),
+                    const Icon(
+                      Icons.upload_file_outlined,
+                      color: AlphaColors.mist,
+                    ),
+                  ],
                 ),
               ),
             ),
+          ),
           for (final item in _pending)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -426,6 +430,13 @@ class _SavedFile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AlphaType.body(12, color: AlphaColors.mute),
+                      ),
+                    if (file.addedByName.isNotEmpty)
+                      Text(
+                        'Added by ${file.addedByName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AlphaType.body(11, color: AlphaColors.mute),
                       ),
                   ],
                 ),

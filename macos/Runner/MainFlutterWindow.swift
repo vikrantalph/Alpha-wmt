@@ -19,6 +19,7 @@ class MainFlutterWindow: NSWindow {
     self.minSize = NSSize(width: 1100, height: 720)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    NotificationTap.attach(to: flutterViewController.engine.binaryMessenger)
     // Local notifications registers last and would otherwise swallow remote banners.
     (NSApp.delegate as? AppDelegate)?.takeNotificationCenter()
 

@@ -17,6 +17,7 @@ import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import 'chat_ai_pane.dart';
+import 'chat_clipboard.dart';
 import 'chat_dialogs.dart';
 import 'chat_link_pane.dart';
 import 'chat_message.dart';
@@ -198,6 +199,23 @@ class _ChatViewState extends State<ChatView> with ReloadOnRefresh {
         inThread: inThread,
       );
     }
+  }
+
+  /// Attaches a copied image or file from the Windows or macOS clipboard.
+  Future<bool> _pasteClipboard({String? inThread}) async {
+    if (!chatDesktopClipboard) return false;
+    final files = await readChatClipboardFiles();
+    if (files.isEmpty) return false;
+    for (final file in files) {
+      if (!desk.acceptsFile(file.size)) continue;
+      final path = await _copyForUpload(file.name, File(file.path).openRead());
+      if (!mounted) return true;
+      _addPending(
+        ChatAttachment(name: file.name, path: path, size: file.size),
+        inThread: inThread,
+      );
+    }
+    return true;
   }
 
   /// Copies a selected file into the app so it can still be read when sent.
@@ -396,6 +414,7 @@ class _ChatViewState extends State<ChatView> with ReloadOnRefresh {
                       onSend: () => _send(),
                       onPick: () => _pick(),
                       onDrop: (files) => _drop(files),
+                      onPasteClipboard: () => _pasteClipboard(),
                       attachments: _pending(),
                       onRemove: (index) => _removePending(index),
                     );
@@ -431,6 +450,8 @@ class _ChatViewState extends State<ChatView> with ReloadOnRefresh {
                       onSend: () => _send(inThread: parent.id),
                       onPick: () => _pick(inThread: parent.id),
                       onDrop: (files) => _drop(files, inThread: parent.id),
+                      onPasteClipboard: () =>
+                          _pasteClipboard(inThread: parent.id),
                       attachments: _pending(inThread: parent.id),
                       onRemove: (index) =>
                           _removePending(index, inThread: parent.id),
@@ -799,7 +820,12 @@ class _RoomTile extends StatelessWidget {
                     ),
                   )
                 else ...[
-                  ChatAvatar(name: room.name, size: 20, online: online),
+                  ChatAvatar(
+                    name: room.name,
+                    employeeId: room.peerId,
+                    size: 20,
+                    online: online,
+                  ),
                   const SizedBox(width: 10),
                 ],
                 Expanded(
@@ -954,6 +980,7 @@ class _Conversation extends StatelessWidget {
     required this.onSend,
     required this.onPick,
     required this.onDrop,
+    required this.onPasteClipboard,
     required this.attachments,
     required this.onRemove,
   });
@@ -966,6 +993,7 @@ class _Conversation extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onPick;
   final Future<void> Function(List<DropItem> files) onDrop;
+  final Future<bool> Function() onPasteClipboard;
   final List<ChatAttachment> attachments;
   final ValueChanged<int> onRemove;
 
@@ -996,7 +1024,12 @@ class _Conversation extends StatelessWidget {
                     ),
                   ),
                 if (!room.isChannel) ...[
-                  ChatAvatar(name: room.name, size: 28, online: online),
+                  ChatAvatar(
+                    name: room.name,
+                    employeeId: room.peerId,
+                    size: 28,
+                    online: online,
+                  ),
                   const SizedBox(width: 10),
                 ] else if (room.isPrivate) ...[
                   const Icon(
@@ -1115,6 +1148,7 @@ class _Conversation extends StatelessWidget {
               sending: desk.sending,
               onSend: onSend,
               onPick: onPick,
+              onPasteClipboard: onPasteClipboard,
               attachments: attachments,
               onRemove: onRemove,
               onQuality: (index, quality) {
@@ -1157,6 +1191,8 @@ class _Entry extends StatelessWidget {
         !isSameDay(DateTime.fromMillisecondsSinceEpoch(before.at), day);
     final grouped =
         !newDay &&
+        !before.starred &&
+        !message.starred &&
         before.senderId == message.senderId &&
         !before.removed &&
         !message.removed &&
@@ -1178,6 +1214,15 @@ class _Entry extends StatelessWidget {
               style: AlphaType.body(12, color: AlphaColors.mute),
             ),
           )
+        else if (message.starred)
+          StarredNote(
+            key: ValueKey(message.id),
+            message: message,
+            onUnstar: desk.readOnly ? null : () => desk.unstarNote(message),
+            onDelete: desk.readOnly
+                ? null
+                : () => _confirmDelete(context, message),
+          )
         else
           MessageRow(
             key: ValueKey(message.id),
@@ -1187,8 +1232,19 @@ class _Entry extends StatelessWidget {
             onReact: (emoji) => desk.react(message, emoji),
             onDelete: () => _confirmDelete(context, message),
             onEdit: (text) => desk.edit(message, text),
-            onForward: desk.readOnly ? null : () => _forward(context, message),
-            onThread: desk.readOnly && message.replyCount == 0
+            onForward: desk.readOnly || isNotesRoomId(message.roomId)
+                ? null
+                : () => _forward(context, message),
+            onStar: desk.readOnly || isNotesRoomId(message.roomId)
+                ? null
+                : () => desk.toggleStar(message),
+            starred: desk.isStarred(message),
+            notes: isNotesRoomId(message.roomId),
+            onCheck: desk.readOnly || !isNotesRoomId(message.roomId)
+                ? null
+                : () => desk.toggleCheck(message),
+            onThread: isNotesRoomId(message.roomId) ||
+                    (desk.readOnly && message.replyCount == 0)
                 ? null
                 : onThread,
             readOnly: desk.readOnly,
@@ -1228,6 +1284,52 @@ class _Entry extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context, ChatMessage message) async {
+    if (message.starred) {
+      final remove = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: AlphaColors.black,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: AlphaColors.line),
+          ),
+          title: Text(
+            'Delete note?',
+            style: AlphaType.body(18, weight: FontWeight.w800),
+          ),
+          content: Text(
+            'This removes the starred copy from My Notes.',
+            style: AlphaType.body(14, color: AlphaColors.mist),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                'CANCEL',
+                style: AlphaType.mark(
+                  12,
+                  color: AlphaColors.mist,
+                  tracking: 1.2,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(
+                'DELETE',
+                style: AlphaType.mark(
+                  12,
+                  color: AlphaColors.warning,
+                  tracking: 1.2,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (remove == true) await desk.unstarNote(message);
+      return;
+    }
     final everyone = desk.canDeleteForEveryone(message);
     final choice = await showDialog<String>(
       context: context,
@@ -1332,7 +1434,11 @@ class _HistoryHead extends StatelessWidget {
           else
             Row(
               children: [
-                ChatAvatar(name: room.name, size: 56),
+                ChatAvatar(
+                  name: room.name,
+                  employeeId: room.peerId,
+                  size: 56,
+                ),
                 const SizedBox(width: 14),
                 Flexible(
                   child: Text(
@@ -1394,6 +1500,7 @@ class _ThreadPane extends StatelessWidget {
     required this.onSend,
     required this.onPick,
     required this.onDrop,
+    required this.onPasteClipboard,
     required this.attachments,
     required this.onRemove,
   });
@@ -1404,6 +1511,7 @@ class _ThreadPane extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onPick;
   final Future<void> Function(List<DropItem> files) onDrop;
+  final Future<bool> Function() onPasteClipboard;
   final List<ChatAttachment> attachments;
   final ValueChanged<int> onRemove;
 
@@ -1508,6 +1616,7 @@ class _ThreadPane extends StatelessWidget {
                 sending: desk.sending,
                 onSend: onSend,
                 onPick: onPick,
+                onPasteClipboard: onPasteClipboard,
                 attachments: attachments,
                 onRemove: onRemove,
                 onQuality: (index, quality) {

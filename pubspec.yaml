@@ -70,6 +70,7 @@ dependencies:
   markdown: ^7.4.0
   ntp: ^2.0.0
   audioplayers: ^6.8.1
+  pasteboard: ^0.6.2
 
 dev_dependencies:
   flutter_test:

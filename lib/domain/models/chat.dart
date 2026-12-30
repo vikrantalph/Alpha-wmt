@@ -24,6 +24,12 @@ class ChatMessage {
     this.mediaFileRoom = '',
     this.mediaSize = 0,
     this.system = false,
+    this.starred = false,
+    this.starFromName = '',
+    this.starAt = 0,
+    this.starRoom = '',
+    this.starMessage = '',
+    this.checked = false,
   });
 
   final String id;
@@ -72,6 +78,30 @@ class ChatMessage {
   /// A membership note such as "Vikrant added Anjali".
   final bool system;
 
+  /// A message saved into My Notes from a star.
+  final bool starred;
+
+  /// Who sent the original starred message.
+  final String starFromName;
+
+  /// When the original starred message was sent.
+  final int starAt;
+
+  /// Room of the original starred message.
+  final String starRoom;
+
+  /// Id of the original starred message.
+  final String starMessage;
+
+  /// A note in My Notes marked done.
+  final bool checked;
+
+  String get starBody {
+    if (text.trim().isNotEmpty) return text;
+    if (mediaName.trim().isNotEmpty) return mediaName;
+    return '';
+  }
+
   bool get inThread => threadId.isNotEmpty;
 
   /// The same message with its content readable again. [hiddenForEveryone]
@@ -98,6 +128,12 @@ class ChatMessage {
     mediaFileRoom: mediaFileRoom,
     mediaSize: mediaSize,
     system: system,
+    starred: starred,
+    starFromName: starFromName,
+    starAt: starAt,
+    starRoom: starRoom,
+    starMessage: starMessage,
+    checked: checked,
   );
 
   bool get hasMedia => (mediaUrl.isNotEmpty || mediaId.isNotEmpty) && !deleted;
@@ -144,6 +180,12 @@ class ChatMessage {
     'media_file_room': mediaFileRoom,
     'media_size': mediaSize,
     'system': system,
+    'starred': starred,
+    'star_from_name': starFromName,
+    'star_at': starAt,
+    'star_room': starRoom,
+    'star_message': starMessage,
+    'checked': checked,
   };
 
   static ChatMessage? fromJson(Map<String, dynamic> data, {String? roomId}) {
@@ -219,6 +261,12 @@ class ChatMessage {
       mediaFileRoom: data['media_file_room']?.toString() ?? '',
       mediaSize: _int(data['media_size']),
       system: data['system'] == true || data['system'] == 1,
+      starred: data['starred'] == true || data['starred'] == 1,
+      starFromName: data['star_from_name']?.toString() ?? '',
+      starAt: _int(data['star_at']),
+      starRoom: data['star_room']?.toString() ?? '',
+      starMessage: data['star_message']?.toString() ?? '',
+      checked: data['checked'] == true || data['checked'] == 1,
     );
   }
 }

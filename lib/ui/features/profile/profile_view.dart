@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../data/chat/chat_media.dart';
+import '../../../data/firestore/profile_photo.dart';
 import '../../../data/notifications/notify_prefs.dart';
 import '../../../data/notifications/punch_reminders.dart';
 import '../../../domain/models/workforce.dart';
@@ -10,7 +13,6 @@ import '../../core/alpha_theme.dart';
 import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
-import '../../core/widgets/brand_logo.dart';
 import '../../core/widgets/motion.dart';
 import '../../core/widgets/sign_out_button.dart';
 import '../leaves/leaves_view.dart';
@@ -77,42 +79,10 @@ class ProfileView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     RiseIn(
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(20),
-                        decoration: alphaPanel(bright: true),
-                        child: Row(
-                          children: [
-                            const BrandLogo(size: 54),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    employee.name,
-                                    style: AlphaType.display(28),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    role,
-                                    style: AlphaType.body(
-                                      14,
-                                      color: AlphaColors.mist,
-                                    ),
-                                  ),
-                                  Text(
-                                    place,
-                                    style: AlphaType.body(
-                                      12,
-                                      color: AlphaColors.mute,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                      child: _ProfileCard(
+                        name: employee.name,
+                        role: role,
+                        place: place,
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -260,6 +230,214 @@ class ProfileView extends StatelessWidget {
         ),
         const _LoginDate(),
       ],
+    );
+  }
+}
+
+class _ProfileCard extends StatefulWidget {
+  const _ProfileCard({
+    required this.name,
+    required this.role,
+    required this.place,
+  });
+
+  final String name;
+  final String role;
+  final String place;
+
+  @override
+  State<_ProfileCard> createState() => _ProfileCardState();
+}
+
+class _ProfileCardState extends State<_ProfileCard> with ReloadOnRefresh {
+  String _photo = '';
+  bool _saving = false;
+
+  String get _employeeId =>
+      SessionScope.of(context).account?.employeeId.trim() ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  Future<void> reloadView() => _load();
+
+  Future<void> _load() async {
+    final id = _employeeId;
+    if (id.isEmpty) return;
+    final photo = await ProfilePhoto.read(id);
+    if (!mounted) return;
+    setState(() => _photo = photo);
+  }
+
+  Future<void> _upload() async {
+    if (_saving) return;
+    try {
+      final picked = await FilePicker.pickFiles(type: FileType.image);
+      if (picked.isEmpty || !mounted) return;
+      final file = picked.first;
+      final size = await file.length() ?? file.lengthSync() ?? 0;
+      if (!ChatMedia.isImage(file.name)) {
+        _tell('Choose a photo.');
+        return;
+      }
+      if (size <= 0 || size > ProfilePhoto.maxBytes) {
+        _tell('Photos stay under 8 MB.');
+        return;
+      }
+      final id = _employeeId;
+      if (id.isEmpty) {
+        _tell('The photo was not saved.');
+        return;
+      }
+      setState(() => _saving = true);
+      final bytes = await file.readAsBytes();
+      final url = await ProfilePhoto.upload(
+        employeeId: id,
+        name: file.name,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      setState(() => _saving = false);
+      if (url == null || url.isEmpty) {
+        _tell('The photo was not saved.');
+        return;
+      }
+      setState(() => _photo = url);
+    } on Object catch (error) {
+      debugPrint('Profile photo was not picked: $error');
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _tell('The photo was not saved.');
+    }
+  }
+
+  void _tell(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AlphaColors.ink,
+        content: Text(text, style: AlphaType.body(14)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final letters = initialsOf(widget.name);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: alphaPanel(bright: true),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: _saving ? null : _upload,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: SizedBox(
+                    width: 64,
+                    height: 64,
+                    child: _photo.isEmpty
+                        ? ColoredBox(
+                            color: AlphaColors.panel,
+                            child: Center(
+                              child: Text(
+                                letters.isEmpty ? '?' : letters,
+                                style: AlphaType.mark(
+                                  20,
+                                  color: AlphaColors.mist,
+                                  tracking: 0,
+                                ),
+                              ),
+                            ),
+                          )
+                        : Image.network(
+                            _photo,
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stack) => ColoredBox(
+                              color: AlphaColors.panel,
+                              child: Center(
+                                child: Text(
+                                  letters.isEmpty ? '?' : letters,
+                                  style: AlphaType.mark(
+                                    20,
+                                    color: AlphaColors.mist,
+                                    tracking: 0,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+                Positioned(
+                  right: -4,
+                  bottom: -4,
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: AlphaColors.white,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: _saving
+                        ? const Padding(
+                            padding: EdgeInsets.all(5),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AlphaColors.black,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.photo_camera_outlined,
+                            size: 14,
+                            color: AlphaColors.black,
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(widget.name, style: AlphaType.display(28)),
+                const SizedBox(height: 4),
+                Text(
+                  widget.role,
+                  style: AlphaType.body(14, color: AlphaColors.mist),
+                ),
+                Text(
+                  widget.place,
+                  style: AlphaType.body(12, color: AlphaColors.mute),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: _saving ? null : _upload,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AlphaColors.white,
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    'Upload image',
+                    style: AlphaType.body(13, weight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

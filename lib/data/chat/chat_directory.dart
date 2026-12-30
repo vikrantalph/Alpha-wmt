@@ -31,6 +31,7 @@ const _maxFile = 1024 * 1024 * 1024;
 /// * `messages/{room}/{pushId}` holds messages. Thread replies carry `thread_id`.
 /// * `files/{room}/{id}` holds attachments, read only when shown.
 /// * `hidden/{employee}/{room}/{messageId}` notes messages hidden for one person.
+/// * `starred/{employee}/{room}/{messageId}` notes the My Notes copy of a star.
 /// * `presence/{employee}` is present while that person is online.
 ///
 /// Each person keeps three listeners: channels, their inbox, and presence.
@@ -57,6 +58,9 @@ class ChatDirectory extends ChangeNotifier {
   final Map<String, int> _marks = {};
   final Map<String, int> _seenRev = {};
   final Set<String> online = {};
+
+  /// Original room/message to the My Notes copy id.
+  final Map<String, String> _stars = {};
 
   /// Read mark of the open room from before it was opened.
   int _openedMark = 0;
@@ -262,6 +266,10 @@ class ChatDirectory extends ChangeNotifier {
       ..add(inbox.onChildAdded.listen(_onDirect, onError: _readError))
       ..add(inbox.onChildChanged.listen(_onDirect, onError: _readError))
       ..add(inbox.onChildRemoved.listen(_onLeft, onError: _readError));
+    if (!readOnly) {
+      final stars = _root.child('starred').child(me);
+      _subs.add(stars.onValue.listen(_onStars, onError: _readError));
+    }
     final presence = _root.child('presence');
     _subs
       ..add(
@@ -1079,6 +1087,190 @@ class ChatDirectory extends ChangeNotifier {
     });
   }
 
+  String _starKey(ChatMessage message) => '${message.roomId}/${message.id}';
+
+  bool isStarred(ChatMessage message) =>
+      !message.starred && _stars.containsKey(_starKey(message));
+
+  void _onStars(DatabaseEvent event) {
+    _stars.clear();
+    final value = event.snapshot.value;
+    if (value is Map) {
+      for (final room in value.entries) {
+        final messages = room.value;
+        if (messages is! Map) continue;
+        for (final message in messages.entries) {
+          final noteId = message.value?.toString() ?? '';
+          if (noteId.isEmpty) continue;
+          _stars['${room.key}/${message.key}'] = noteId;
+        }
+      }
+    }
+    _notify();
+  }
+
+  /// Marks a note in My Notes done, or clears that mark.
+  Future<void> toggleCheck(ChatMessage message) async {
+    if (readOnly ||
+        message.removed ||
+        message.system ||
+        message.starred ||
+        !isNotesRoomId(message.roomId)) {
+      return;
+    }
+    final next = !message.checked;
+    final path = 'messages/${message.roomId}/${message.id}';
+    await _guard('The note was not checked.', () async {
+      await _root.update({
+        '$path/checked': next,
+        '$path/rev': ServerValue.timestamp,
+      });
+      log.upsert(
+        ChatMessage(
+          id: message.id,
+          roomId: message.roomId,
+          senderId: message.senderId,
+          senderName: message.senderName,
+          text: message.text,
+          at: message.at,
+          rev: message.rev + 1,
+          mediaUrl: message.mediaUrl,
+          mediaName: message.mediaName,
+          threadId: message.threadId,
+          replyCount: message.replyCount,
+          lastReplyAt: message.lastReplyAt,
+          reactions: message.reactions,
+          deleted: message.deleted,
+          hiddenForEveryone: message.hiddenForEveryone,
+          deletedBy: message.deletedBy,
+          deletedByName: message.deletedByName,
+          edited: message.edited,
+          mediaId: message.mediaId,
+          mediaFileRoom: message.mediaFileRoom,
+          mediaSize: message.mediaSize,
+          system: message.system,
+          checked: next,
+        ),
+      );
+      _queueLog(message.roomId);
+    }, block: false);
+  }
+
+  /// Removes a starred copy from My Notes and clears the star on the original.
+  Future<void> unstarNote(ChatMessage message) async {
+    if (readOnly || !message.starred || message.removed) return;
+    final room = message.starRoom.trim();
+    final original = message.starMessage.trim();
+    await _guard('The star was not removed.', () async {
+      await _root.update({
+        'messages/${message.roomId}/${message.id}/deleted': true,
+        'messages/${message.roomId}/${message.id}/rev': ServerValue.timestamp,
+        if (room.isNotEmpty && original.isNotEmpty)
+          'starred/$me/$room/$original': null,
+      });
+      if (room.isNotEmpty && original.isNotEmpty) {
+        _stars.remove('$room/$original');
+      }
+      log.upsert(
+        ChatMessage(
+          id: message.id,
+          roomId: message.roomId,
+          senderId: message.senderId,
+          senderName: message.senderName,
+          text: message.text,
+          at: message.at,
+          rev: message.rev + 1,
+          mediaUrl: message.mediaUrl,
+          mediaName: message.mediaName,
+          threadId: message.threadId,
+          replyCount: message.replyCount,
+          lastReplyAt: message.lastReplyAt,
+          reactions: message.reactions,
+          deleted: true,
+          hiddenForEveryone: message.hiddenForEveryone,
+          deletedBy: message.deletedBy,
+          deletedByName: message.deletedByName,
+          edited: message.edited,
+          mediaId: message.mediaId,
+          mediaFileRoom: message.mediaFileRoom,
+          mediaSize: message.mediaSize,
+          system: message.system,
+          starred: true,
+          starFromName: message.starFromName,
+          starAt: message.starAt,
+          starRoom: message.starRoom,
+          starMessage: message.starMessage,
+        ),
+      );
+      _queueLog(message.roomId);
+      _notify();
+    }, block: false);
+  }
+
+  /// Saves [message] into My Notes, or removes that saved copy.
+  Future<void> toggleStar(ChatMessage message) async {
+    if (readOnly || message.removed || message.system || message.starred) {
+      return;
+    }
+    if (message.text.trim().isEmpty && !message.hasMedia) return;
+    final key = _starKey(message);
+    final existing = _stars[key];
+    await _guard(
+      existing == null
+          ? 'The message was not starred.'
+          : 'The star was not removed.',
+      () async {
+        if (existing != null) {
+          await _root.update({
+            'messages/${notesRoom.id}/$existing/deleted': true,
+            'messages/${notesRoom.id}/$existing/rev': ServerValue.timestamp,
+            'starred/$me/${message.roomId}/${message.id}': null,
+          });
+          _stars.remove(key);
+          _notify();
+          return;
+        }
+        final notes = notesRoom;
+        final id = _messages(notes.id).push().key!;
+        final body = message.text.trim().isNotEmpty
+            ? message.text
+            : message.mediaName;
+        final from = message.senderName.trim().isEmpty
+            ? message.senderId
+            : message.senderName.trim();
+        final when = message.at > 0
+            ? message.at
+            : DateTime.now().millisecondsSinceEpoch;
+        await _root.update({
+          'inbox/$me/${notes.id}/peer_id': me,
+          'inbox/$me/${notes.id}/peer_name': notesTitle,
+          'messages/${notes.id}/$id': {
+            'sender_id': me,
+            'sender_name': meName,
+            'text': body,
+            'at': when,
+            'rev': ServerValue.timestamp,
+            'starred': true,
+            'star_from_name': from,
+            'star_at': when,
+            'star_room': message.roomId,
+            'star_message': message.id,
+            'deleted': false,
+          },
+          'starred/$me/${message.roomId}/${message.id}': id,
+          'inbox/$me/${notes.id}/last_text': body,
+          'inbox/$me/${notes.id}/last_rev': ServerValue.timestamp,
+          'inbox/$me/${notes.id}/last_sender': me,
+          'inbox/$me/${notes.id}/last_sender_name': meName,
+        });
+        _stars[key] = id;
+        _directs[notes.id] = notes;
+        _notify();
+      },
+      block: false,
+    );
+  }
+
   /// Copies [message] text and/or file into [target] as a new message from me.
   Future<void> forward(ChatMessage message, ChatRoom target) async {
     if (message.removed || message.system) return;
@@ -1246,8 +1438,10 @@ class ChatDirectory extends ChangeNotifier {
           hiddenForEveryone: message.hiddenForEveryone,
           edited: true,
           mediaId: message.mediaId,
+          mediaFileRoom: message.mediaFileRoom,
           mediaSize: message.mediaSize,
           system: message.system,
+          checked: message.checked,
         ),
       );
       _queueLog(message.roomId);

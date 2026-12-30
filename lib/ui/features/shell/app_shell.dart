@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/chat/chat_directory.dart';
+import '../../../data/firestore/profile_photo.dart';
 import '../../../data/music/music_controller.dart';
 import '../../../data/notifications/device_activity.dart';
 import '../../../data/notifications/push_link.dart';
@@ -24,6 +27,7 @@ import '../admin/admin_ratings.dart';
 import '../admin/admin_settings_view.dart';
 import '../admin/admin_tasks_view.dart';
 import '../admin/admin_week_view.dart';
+import '../chat/chat_message.dart';
 import '../chat/chat_view.dart';
 import '../home/home_view.dart';
 import '../leaves/leaves_view.dart';
@@ -59,9 +63,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     PushLink.pending.addListener(_openPush);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(ProfilePhoto.loadAll());
       final session = SessionScope.of(context);
       session.settlePlannedTasks();
       final me = session.account?.employeeId ?? '';
+      if (me.isNotEmpty) unawaited(ProfilePhoto.read(me));
       TaskChatLink.start((body) => TaskNotifications.linkFor(me, body));
       _openTaskChat();
       _openPush();
@@ -551,36 +557,56 @@ class _Rail extends StatelessWidget {
                   horizontal: 12,
                   vertical: 10,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name.isEmpty ? 'You' : name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AlphaType.body(
-                        14,
-                        color: session.tab == StudioTab.you
-                            ? AlphaColors.black
-                            : AlphaColors.white,
-                        weight: FontWeight.w700,
-                      ),
-                    ),
-                    if (code.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        code,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AlphaType.body(
-                          12,
-                          color: session.tab == StudioTab.you
-                              ? AlphaColors.black
-                              : AlphaColors.mute,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: ProfilePhoto.changes,
+                  builder: (context, _, _) {
+                    final photo = ProfilePhoto.of(code);
+                    final selected = session.tab == StudioTab.you;
+                    final identity = Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name.isEmpty ? 'You' : name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AlphaType.body(
+                            14,
+                            color: selected
+                                ? AlphaColors.black
+                                : AlphaColors.white,
+                            weight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                    ],
-                  ],
+                        if (code.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            code,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AlphaType.body(
+                              12,
+                              color: selected
+                                  ? AlphaColors.black
+                                  : AlphaColors.mute,
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                    if (photo.isEmpty) return identity;
+                    return Row(
+                      children: [
+                        ChatAvatar(
+                          name: name.isEmpty ? 'You' : name,
+                          employeeId: code,
+                          size: 36,
+                          light: selected,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(child: identity),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),

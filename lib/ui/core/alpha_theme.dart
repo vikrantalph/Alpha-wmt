@@ -4,11 +4,11 @@ abstract final class AlphaColors {
   static const black = Color(0xFF000000);
   static const ink = Color(0xFF070707);
   static const panel = Color(0xFF0C0C0C);
-  static const line = Color(0xFF2A2A2A);
+  static const line = Color(0xFF4A4A4A);
   static const white = Color(0xFFFFFFFF);
   static const mist = Color(0xFFC8C8C8);
   static const mute = Color(0xFF8A8A8A);
-  static const ghost = Color(0xFF3A3A3A);
+  static const ghost = Color(0xFF5A5A5A);
   static const warning = Color(0xFFE10600);
   static const online = Color(0xFF22C55E);
 }
@@ -168,6 +168,11 @@ ThemeData buildAlphaTheme() {
     ),
     iconTheme: const IconThemeData(color: AlphaColors.white),
     dividerColor: AlphaColors.line,
+    dividerTheme: const DividerThemeData(
+      color: AlphaColors.line,
+      thickness: 1,
+      space: 1,
+    ),
     textSelectionTheme: const TextSelectionThemeData(
       cursorColor: AlphaColors.white,
       selectionColor: Color(0x55FFFFFF),

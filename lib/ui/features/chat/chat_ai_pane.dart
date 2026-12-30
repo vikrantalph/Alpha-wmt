@@ -517,6 +517,7 @@ class _ChatAiPaneState extends State<ChatAiPane> {
                             name: message.senderName.isEmpty
                                 ? message.senderId
                                 : message.senderName,
+                            employeeId: message.senderId,
                             size: 24,
                           ),
                           const SizedBox(width: 8),

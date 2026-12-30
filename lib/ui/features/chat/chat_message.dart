@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -10,8 +11,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../data/api/gemini_api.dart';
 import '../../../data/chat/chat_directory.dart';
 import '../../../data/chat/chat_files.dart';
+import '../../../data/chat/chat_link_preview.dart';
 import '../../../data/chat/chat_media.dart';
 import '../../../data/firestore/office_directory.dart';
+import '../../../data/firestore/profile_photo.dart';
 import '../../../domain/models/chat.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -20,6 +23,7 @@ import '../../core/widgets/ai_markdown.dart';
 import '../../core/widgets/enter_to_send.dart';
 import '../../core/widgets/loading_dots.dart';
 import 'chat_ai_pane.dart';
+import 'chat_clipboard.dart';
 import 'chat_media_viewer.dart';
 import 'chat_dialogs.dart';
 import 'chat_link_pane.dart';
@@ -42,39 +46,231 @@ bool _isPhotoOrVideo(ChatMessage message) {
       ChatMedia.isVideo(name);
 }
 
+/// A starred message in My Notes: who sent it, the date, and the message.
+class StarredNote extends StatefulWidget {
+  const StarredNote({
+    super.key,
+    required this.message,
+    this.onUnstar,
+    this.onDelete,
+  });
+
+  final ChatMessage message;
+  final VoidCallback? onUnstar;
+  final VoidCallback? onDelete;
+
+  @override
+  State<StarredNote> createState() => _StarredNoteState();
+}
+
+class _StarredNoteState extends State<StarredNote> {
+  bool _hover = false;
+
+  Future<void> _actions() async {
+    if (widget.onUnstar == null && widget.onDelete == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AlphaColors.black,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheet) {
+        void run(VoidCallback action) {
+          Navigator.of(sheet).pop();
+          action();
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.onUnstar != null)
+                  _SheetAction(
+                    icon: Icons.star,
+                    label: 'Unstar',
+                    onTap: () => run(widget.onUnstar!),
+                  ),
+                if (widget.onDelete != null)
+                  _SheetAction(
+                    icon: Icons.delete_outline,
+                    label: 'Delete',
+                    danger: true,
+                    onTap: () => run(widget.onDelete!),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = widget.message;
+    final when = DateTime.fromMillisecondsSinceEpoch(
+      message.starAt > 0 ? message.starAt : message.at,
+    );
+    final who = message.starFromName.trim().isEmpty
+        ? message.senderName
+        : message.starFromName.trim();
+    final showTools =
+        chatHasHover &&
+        _hover &&
+        (widget.onUnstar != null || widget.onDelete != null);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onLongPress: chatHasHover ? null : _actions,
+        child: Stack(
+          children: [
+            AnimatedContainer(
+              duration: AlphaMotion.press,
+              color: _hover && chatHasHover
+                  ? AlphaColors.panel
+                  : Colors.transparent,
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    who.isEmpty ? 'Someone' : who,
+                    style: AlphaType.body(15, weight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    message.starAt == 0 && message.at == 0
+                        ? ''
+                        : '${formatDay(when)}  ·  ${formatHm(when)}',
+                    style: AlphaType.body(12, color: AlphaColors.mute),
+                  ),
+                  if (message.starBody.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      message.starBody,
+                      style: AlphaType.body(15, height: 1.45),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (showTools)
+              Positioned(
+                top: 2,
+                right: 16,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AlphaColors.black,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AlphaColors.line),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.onUnstar != null)
+                        _ToolButton(
+                          tip: 'Unstar',
+                          onTap: widget.onUnstar!,
+                          child: const Icon(
+                            Icons.star,
+                            size: 17,
+                            color: AlphaColors.mist,
+                          ),
+                        ),
+                      if (widget.onDelete != null)
+                        _ToolButton(
+                          tip: 'Delete',
+                          onTap: widget.onDelete!,
+                          child: const Icon(
+                            Icons.delete_outline,
+                            size: 17,
+                            color: AlphaColors.warning,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ChatAvatar extends StatelessWidget {
   const ChatAvatar({
     super.key,
     required this.name,
     this.size = 36,
     this.online,
+    this.employeeId = '',
+    this.light = false,
   });
 
   final String name;
   final double size;
+
+  /// Used to show this person's uploaded display picture.
+  final String employeeId;
+
+  /// Initials drawn for a white chip, such as the signed-in rail.
+  final bool light;
 
   /// Null hides the presence dot.
   final bool? online;
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: ProfilePhoto.changes,
+      builder: (context, _, _) {
+        final photo = ProfilePhoto.of(employeeId);
+        return _face(photo);
+      },
+    );
+  }
+
+  Widget _face(String photo) {
     final letters = initialsOf(name);
-    final face = Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: AlphaColors.panel,
-        borderRadius: BorderRadius.circular(size * 0.24),
-        border: Border.all(color: AlphaColors.line),
-      ),
-      child: Text(
-        letters.isEmpty ? '?' : letters,
-        style: AlphaType.mark(
-          size * 0.34,
-          color: AlphaColors.mist,
-          tracking: 0,
+    final radius = BorderRadius.circular(size * 0.24);
+    final face = ClipRRect(
+      borderRadius: radius,
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: light ? AlphaColors.white : AlphaColors.panel,
+          borderRadius: radius,
+          border: Border.all(color: AlphaColors.line),
         ),
+        child: photo.isEmpty
+            ? Text(
+                letters.isEmpty ? '?' : letters,
+                style: AlphaType.mark(
+                  size * 0.34,
+                  color: light ? AlphaColors.black : AlphaColors.mist,
+                  tracking: 0,
+                ),
+              )
+            : Image.network(
+                photo,
+                width: size,
+                height: size,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stack) => Text(
+                  letters.isEmpty ? '?' : letters,
+                  style: AlphaType.mark(
+                    size * 0.34,
+                    color: light ? AlphaColors.black : AlphaColors.mist,
+                    tracking: 0,
+                  ),
+                ),
+              ),
       ),
     );
     final dot = online;
@@ -158,6 +354,10 @@ class MessageRow extends StatefulWidget {
     required this.onEdit,
     this.onForward,
     this.onThread,
+    this.onStar,
+    this.starred = false,
+    this.notes = false,
+    this.onCheck,
     this.newReplies = false,
     this.readOnly = false,
     this.deletedTag = false,
@@ -173,6 +373,18 @@ class MessageRow extends StatefulWidget {
   final VoidCallback onDelete;
   final ValueChanged<String> onEdit;
   final VoidCallback? onForward;
+
+  /// Saves this message into My Notes, or removes that saved copy.
+  final VoidCallback? onStar;
+
+  /// True when this person has already starred the message.
+  final bool starred;
+
+  /// My Notes uses check, edit, and delete instead of chat actions.
+  final bool notes;
+
+  /// Marks a note in My Notes done, or clears that mark.
+  final VoidCallback? onCheck;
 
   /// Null inside a thread, where replies cannot open another thread.
   final VoidCallback? onThread;
@@ -260,86 +472,123 @@ class _MessageRowState extends State<MessageRow> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (canAct) ...[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      for (final emoji in chatEmoji.take(6))
-                        InkWell(
-                          onTap: () => run(() => widget.onReact(emoji)),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Text(
-                              emoji,
-                              style: const TextStyle(fontSize: 26),
+                if (widget.notes) ...[
+                  if (canAct && widget.onCheck != null)
+                    _SheetAction(
+                      icon: message.checked
+                          ? Icons.check_box
+                          : Icons.check_box_outline_blank,
+                      label: message.checked ? 'Uncheck' : 'Check',
+                      onTap: () => run(widget.onCheck!),
+                    ),
+                  if (canAct && _mine && message.text.isNotEmpty)
+                    _SheetAction(
+                      icon: Icons.edit_outlined,
+                      label: 'Edit',
+                      onTap: () => run(_startEdit),
+                    ),
+                  if (canAct)
+                    _SheetAction(
+                      icon: Icons.delete_outline,
+                      label: 'Delete',
+                      danger: true,
+                      onTap: () => run(widget.onDelete),
+                    ),
+                ] else ...[
+                  if (canAct) ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        for (final emoji in chatEmoji.take(6))
+                          InkWell(
+                            onTap: () => run(() => widget.onReact(emoji)),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Text(
+                                emoji,
+                                style: const TextStyle(fontSize: 26),
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _SheetAction(
-                    icon: Icons.add_reaction_outlined,
-                    label: 'Add reaction',
-                    onTap: () => run(_addReaction),
-                  ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _SheetAction(
+                      icon: Icons.add_reaction_outlined,
+                      label: 'Add reaction',
+                      onTap: () => run(_addReaction),
+                    ),
+                  ],
+                  if (widget.onThread != null)
+                    _SheetAction(
+                      icon: Icons.forum_outlined,
+                      label: 'Reply in thread',
+                      onTap: () => run(widget.onThread!),
+                    ),
+                  if (canAct && widget.onStar != null && !message.starred)
+                    _SheetAction(
+                      icon: widget.starred ? Icons.star : Icons.star_border,
+                      label: widget.starred ? 'Unstar' : 'Star',
+                      onTap: () => run(widget.onStar!),
+                    ),
+                  if (widget.onForward != null &&
+                      (message.text.isNotEmpty || message.hasMedia))
+                    _SheetAction(
+                      icon: Icons.shortcut,
+                      label: 'Forward',
+                      onTap: () => run(widget.onForward!),
+                    ),
+                  if (ai != null &&
+                      !message.system &&
+                      chatHasHover &&
+                      !_isPhotoOrVideo(message))
+                    _SheetAction(
+                      icon: Icons.auto_awesome_outlined,
+                      label: 'AI helper',
+                      onTap: () => run(_openAi),
+                    ),
+                  if (message.hasMedia) ...[
+                    _SheetAction(
+                      icon: Icons.open_in_new,
+                      label: 'Open',
+                      onTap: () => run(() => openChatMedia(context, message)),
+                    ),
+                    _SheetAction(
+                      icon: Icons.download_outlined,
+                      label: 'Download',
+                      onTap: () =>
+                          run(() => downloadChatMedia(context, message)),
+                    ),
+                    if (chatDesktopClipboard && chatMediaIsImage(message))
+                      _SheetAction(
+                        icon: Icons.copy,
+                        label: 'Copy image',
+                        onTap: () => run(() => copyChatImage(context, message)),
+                      ),
+                  ],
+                  if (message.text.isNotEmpty)
+                    _SheetAction(
+                      icon: Icons.copy,
+                      label: 'Copy text',
+                      onTap: () => run(() {
+                        Clipboard.setData(ClipboardData(text: message.text));
+                      }),
+                    ),
+                  if (canAct && _mine && message.text.isNotEmpty)
+                    _SheetAction(
+                      icon: Icons.edit_outlined,
+                      label: 'Edit message',
+                      onTap: () => run(_startEdit),
+                    ),
+                  if (canAct)
+                    _SheetAction(
+                      icon: Icons.delete_outline,
+                      label: 'Delete message',
+                      danger: true,
+                      onTap: () => run(widget.onDelete),
+                    ),
                 ],
-                if (widget.onThread != null)
-                  _SheetAction(
-                    icon: Icons.forum_outlined,
-                    label: 'Reply in thread',
-                    onTap: () => run(widget.onThread!),
-                  ),
-                if (widget.onForward != null &&
-                    (message.text.isNotEmpty || message.hasMedia))
-                  _SheetAction(
-                    icon: Icons.shortcut,
-                    label: 'Forward',
-                    onTap: () => run(widget.onForward!),
-                  ),
-                if (ai != null &&
-                    !message.system &&
-                    chatHasHover &&
-                    !_isPhotoOrVideo(message))
-                  _SheetAction(
-                    icon: Icons.auto_awesome_outlined,
-                    label: 'AI helper',
-                    onTap: () => run(_openAi),
-                  ),
-                if (message.hasMedia) ...[
-                  _SheetAction(
-                    icon: Icons.open_in_new,
-                    label: 'Open',
-                    onTap: () => run(() => openChatMedia(context, message)),
-                  ),
-                  _SheetAction(
-                    icon: Icons.download_outlined,
-                    label: 'Download',
-                    onTap: () => run(() => downloadChatMedia(context, message)),
-                  ),
-                ],
-                if (message.text.isNotEmpty)
-                  _SheetAction(
-                    icon: Icons.copy,
-                    label: 'Copy text',
-                    onTap: () => run(() {
-                      Clipboard.setData(ClipboardData(text: message.text));
-                    }),
-                  ),
-                if (canAct && _mine && message.text.isNotEmpty)
-                  _SheetAction(
-                    icon: Icons.edit_outlined,
-                    label: 'Edit message',
-                    onTap: () => run(_startEdit),
-                  ),
-                if (canAct)
-                  _SheetAction(
-                    icon: Icons.delete_outline,
-                    label: 'Delete message',
-                    danger: true,
-                    onTap: () => run(widget.onDelete),
-                  ),
               ],
             ),
           ),
@@ -384,6 +633,14 @@ class _MessageRowState extends State<MessageRow> {
                   message.at == 0 ? '' : formatHm(when),
                   style: AlphaType.body(12, color: AlphaColors.mute),
                 ),
+                if (widget.starred) ...[
+                  const SizedBox(width: 6),
+                  const Icon(Icons.star, size: 14, color: AlphaColors.white),
+                ],
+                if (widget.notes && message.checked) ...[
+                  const SizedBox(width: 6),
+                  const Icon(Icons.check, size: 14, color: AlphaColors.white),
+                ],
                 if (widget.deletedTag) ...[
                   const SizedBox(width: 8),
                   const _DeletedTag(),
@@ -419,7 +676,8 @@ class _MessageRowState extends State<MessageRow> {
           Opacity(opacity: 0.6, child: _Content(message: message))
         else
           _Content(message: message),
-        if (message.reactions.isNotEmpty &&
+        if (!widget.notes &&
+            message.reactions.isNotEmpty &&
             !message.deleted &&
             widget.deletedNote == null)
           Padding(
@@ -539,6 +797,7 @@ class _MessageRowState extends State<MessageRow> {
                             name: message.senderName.isEmpty
                                 ? message.senderId
                                 : message.senderName,
+                            employeeId: message.senderId,
                           ),
                   ),
                   const SizedBox(width: 10),
@@ -561,6 +820,9 @@ class _MessageRowState extends State<MessageRow> {
                 child: _Toolbar(
                   readOnly: widget.readOnly,
                   mine: _mine,
+                  notes: widget.notes,
+                  checked: message.checked,
+                  onCheck: widget.readOnly ? null : widget.onCheck,
                   canEdit: _mine && message.text.isNotEmpty,
                   canForward:
                       widget.onForward != null &&
@@ -569,14 +831,17 @@ class _MessageRowState extends State<MessageRow> {
                   onAddReaction: _addReaction,
                   onThread: widget.onThread,
                   onForward: widget.onForward,
-                  onOpen: message.hasMedia
-                      ? () => openChatMedia(context, message)
-                      : null,
-                  onDownload: message.hasMedia
-                      ? () => downloadChatMedia(context, message)
-                      : null,
+                  onStar: widget.readOnly ? null : widget.onStar,
+                  starred: widget.starred,
+                  onOpen: widget.notes || !message.hasMedia
+                      ? null
+                      : () => openChatMedia(context, message),
+                  onDownload: widget.notes || !message.hasMedia
+                      ? null
+                      : () => downloadChatMedia(context, message),
                   onAi:
-                      widget.readOnly ||
+                      widget.notes ||
+                          widget.readOnly ||
                           ChatAiScope.maybeOf(context) == null ||
                           message.system ||
                           !chatHasHover ||
@@ -684,15 +949,12 @@ class _Content extends StatelessWidget {
         if (message.hasMedia) _MediaActions(message: message),
         if (message.text.isNotEmpty)
           _LinkText(text: message.text, edited: message.edited),
+        for (final link in chatLinksIn(message.text).take(3))
+          ChatLinkPreviewCard(url: link),
       ],
     );
   }
 }
-
-final _linkPattern = RegExp(
-  r'''((?:https?:\/\/|www\.)[^\s<>"']+)''',
-  caseSensitive: false,
-);
 
 /// Message text with web addresses underlined and opened in the browser.
 class _LinkText extends StatefulWidget {
@@ -721,21 +983,7 @@ class _LinkTextState extends State<_LinkText> {
     _taps.clear();
   }
 
-  Future<void> _open(String raw) async {
-    final address = raw.toLowerCase().startsWith('www.') ? 'https://$raw' : raw;
-    final uri = Uri.tryParse(address);
-    if (uri == null) return;
-    final panel = ChatLinkScope.maybeOf(context);
-    if (panel != null) {
-      panel.open(address);
-      return;
-    }
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } on Object catch (error) {
-      debugPrint('Link was not opened: $error');
-    }
-  }
+  Future<void> _open(String raw) => openChatLink(context, raw);
 
   List<InlineSpan> _spans() {
     _clearTaps();
@@ -743,7 +991,7 @@ class _LinkTextState extends State<_LinkText> {
     final text = widget.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final spans = <InlineSpan>[];
     var from = 0;
-    for (final match in _linkPattern.allMatches(text)) {
+    for (final match in chatLinkPattern.allMatches(text)) {
       var link = match.group(0)!;
       // Sentence punctuation right after an address belongs to the sentence.
       final trailing = RegExp(r'[.,;:!?)\]]+$').firstMatch(link);
@@ -774,23 +1022,158 @@ class _LinkTextState extends State<_LinkText> {
 
   @override
   Widget build(BuildContext context) {
-    return Text.rich(
-      TextSpan(
-        children: [
-          ..._spans(),
-          // Sits right after the words that were changed.
-          if (widget.edited)
-            const WidgetSpan(
-              alignment: PlaceholderAlignment.middle,
-              child: Padding(
-                padding: EdgeInsets.only(left: 8),
-                child: _EditedTag(),
+    final span = TextSpan(
+      children: [
+        ..._spans(),
+        // Sits right after the words that were changed.
+        if (widget.edited)
+          const WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: EdgeInsets.only(left: 8),
+              child: _EditedTag(),
+            ),
+          ),
+      ],
+    );
+    final style = AlphaType.body(15, height: 1.45);
+    if (chatDesktopClipboard) {
+      return SelectableText.rich(span, style: style);
+    }
+    return Text.rich(span, style: style, softWrap: true);
+  }
+}
+
+/// Opens a chat link in the side panel, or in the browser on a phone.
+Future<void> openChatLink(BuildContext context, String raw) async {
+  final address = normalizeChatLink(raw);
+  if (address == null) return;
+  final uri = Uri.tryParse(address);
+  if (uri == null) return;
+  final panel = ChatLinkScope.maybeOf(context);
+  if (panel != null) {
+    panel.open(address);
+    return;
+  }
+  try {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } on Object catch (error) {
+    debugPrint('Link was not opened: $error');
+  }
+}
+
+/// Title, site, and image for a link in a chat message.
+class ChatLinkPreviewCard extends StatefulWidget {
+  const ChatLinkPreviewCard({super.key, required this.url});
+
+  final String url;
+
+  @override
+  State<ChatLinkPreviewCard> createState() => _ChatLinkPreviewCardState();
+}
+
+class _ChatLinkPreviewCardState extends State<ChatLinkPreviewCard> {
+  ChatLinkPreview? _preview;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(ChatLinkPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _load();
+  }
+
+  Future<void> _load() async {
+    final requested = widget.url;
+    final preview = await ChatLinkPreviewDirectory.instance.load(requested);
+    if (!mounted || widget.url != requested) return;
+    setState(() => _preview = preview);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview =
+        _preview ??
+        ChatLinkPreview(
+          url: widget.url,
+          host: Uri.tryParse(widget.url)?.host ?? widget.url,
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Material(
+        color: AlphaColors.ink,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: () => openChatLink(context, preview.url),
+          borderRadius: BorderRadius.circular(10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AlphaColors.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (preview.imageUrl.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(10),
+                      ),
+                      child: Image.network(
+                        preview.imageUrl,
+                        height: 140,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stack) =>
+                            const SizedBox.shrink(),
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          preview.site,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AlphaType.body(11, color: AlphaColors.mute),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          preview.heading,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AlphaType.body(14, weight: FontWeight.w700),
+                        ),
+                        if (preview.description.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            preview.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AlphaType.body(
+                              12,
+                              color: AlphaColors.mist,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-        ],
+          ),
+        ),
       ),
-      style: AlphaType.body(15, height: 1.45),
-      softWrap: true,
     );
   }
 }
@@ -868,6 +1251,30 @@ Future<void> downloadChatMedia(
   }
 }
 
+/// Copies a chat image onto the Windows or macOS clipboard.
+Future<void> copyChatImage(BuildContext context, ChatMessage message) async {
+  if (!chatDesktopClipboard || !chatMediaIsImage(message)) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void tell(String text) {
+    messenger?.showSnackBar(
+      SnackBar(content: Text(text), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  try {
+    final file = await ChatFiles.fetch(message, chatDatabaseUrl);
+    if (file == null) {
+      tell('The image could not be copied.');
+      return;
+    }
+    final copied = await writeChatClipboardImage(await file.readAsBytes());
+    tell(copied ? 'Image copied' : 'The image could not be copied.');
+  } on Object catch (error) {
+    debugPrint('Chat image was not copied: $error');
+    tell('The image could not be copied.');
+  }
+}
+
 class _MediaActions extends StatelessWidget {
   const _MediaActions({required this.message});
 
@@ -906,6 +1313,18 @@ class _MediaActions extends StatelessWidget {
               style: AlphaType.body(12, color: AlphaColors.mist),
             ),
           ),
+          if (chatDesktopClipboard && chatMediaIsImage(message)) ...[
+            const SizedBox(width: 4),
+            TextButton.icon(
+              onPressed: () => copyChatImage(context, message),
+              style: style,
+              icon: const Icon(Icons.copy, size: 15),
+              label: Text(
+                'Copy',
+                style: AlphaType.body(12, color: AlphaColors.mist),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1154,6 +1573,11 @@ class _Toolbar extends StatelessWidget {
     required this.onAddReaction,
     required this.onThread,
     required this.onForward,
+    this.onStar,
+    this.starred = false,
+    this.notes = false,
+    this.checked = false,
+    this.onCheck,
     this.onOpen,
     this.onDownload,
     required this.onAi,
@@ -1163,12 +1587,17 @@ class _Toolbar extends StatelessWidget {
 
   final bool readOnly;
   final bool mine;
+  final bool notes;
+  final bool checked;
+  final VoidCallback? onCheck;
   final bool canEdit;
   final bool canForward;
   final ValueChanged<String> onReact;
   final VoidCallback onAddReaction;
   final VoidCallback? onThread;
   final VoidCallback? onForward;
+  final VoidCallback? onStar;
+  final bool starred;
   final VoidCallback? onOpen;
   final VoidCallback? onDownload;
   final VoidCallback? onAi;
@@ -1186,14 +1615,24 @@ class _Toolbar extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!readOnly)
+          if (notes && !readOnly && onCheck != null)
+            _ToolButton(
+              tip: checked ? 'Uncheck' : 'Check',
+              onTap: onCheck!,
+              child: Icon(
+                checked ? Icons.check_box : Icons.check_box_outline_blank,
+                size: 17,
+                color: AlphaColors.mist,
+              ),
+            ),
+          if (!notes && !readOnly)
             for (final emoji in quickReactions)
               _ToolButton(
                 tip: 'React $emoji',
                 onTap: () => onReact(emoji),
                 child: Text(emoji, style: const TextStyle(fontSize: 15)),
               ),
-          if (!readOnly)
+          if (!notes && !readOnly)
             _ToolButton(
               tip: 'Add reaction',
               onTap: onAddReaction,
@@ -1203,7 +1642,7 @@ class _Toolbar extends StatelessWidget {
                 color: AlphaColors.mist,
               ),
             ),
-          if (onThread != null)
+          if (!notes && onThread != null)
             _ToolButton(
               tip: readOnly ? 'Open thread' : 'Reply in thread',
               onTap: onThread!,
@@ -1213,12 +1652,22 @@ class _Toolbar extends StatelessWidget {
                 color: AlphaColors.mist,
               ),
             ),
-          if (canForward && onForward != null)
+          if (!notes && canForward && onForward != null)
             _ToolButton(
               tip: 'Forward',
               onTap: onForward!,
               child: const Icon(
                 Icons.shortcut,
+                size: 17,
+                color: AlphaColors.mist,
+              ),
+            ),
+          if (!notes && onStar != null)
+            _ToolButton(
+              tip: starred ? 'Unstar' : 'Star',
+              onTap: onStar!,
+              child: Icon(
+                starred ? Icons.star : Icons.star_border,
                 size: 17,
                 color: AlphaColors.mist,
               ),
@@ -1359,6 +1808,7 @@ class ChatComposer extends StatefulWidget {
     this.onRemove,
     this.onQuality,
     this.uploads = const [],
+    this.onPasteClipboard,
   });
 
   final TextEditingController controller;
@@ -1370,6 +1820,9 @@ class ChatComposer extends StatefulWidget {
   final ValueChanged<int>? onRemove;
   final void Function(int index, int quality)? onQuality;
   final List<ChatUpload> uploads;
+
+  /// Returns true when a desktop paste attached a file or image.
+  final Future<bool> Function()? onPasteClipboard;
 
   @override
   State<ChatComposer> createState() => _ChatComposerState();
@@ -1536,6 +1989,58 @@ class _ChatComposerState extends State<ChatComposer> {
     );
   }
 
+  bool _pasteKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    final keys = HardwareKeyboard.instance;
+    if (event.logicalKey == LogicalKeyboardKey.keyV) {
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        return keys.isMetaPressed;
+      }
+      return keys.isControlPressed;
+    }
+    return defaultTargetPlatform == TargetPlatform.windows &&
+        event.logicalKey == LogicalKeyboardKey.insert &&
+        keys.isShiftPressed;
+  }
+
+  Future<void> _paste() async {
+    if (widget.sending) return;
+    final attached = await widget.onPasteClipboard?.call() ?? false;
+    if (attached || !mounted) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final pasted = data?.text;
+    if (pasted == null || pasted.isEmpty) return;
+    final value = controller.value;
+    final start = value.selection.isValid
+        ? value.selection.start
+        : value.text.length;
+    final end = value.selection.isValid ? value.selection.end : start;
+    final text = value.text.replaceRange(start, end, pasted);
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: start + pasted.length),
+    );
+  }
+
+  Widget _pasteMenu(BuildContext context, EditableTextState state) {
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: state.contextMenuAnchors,
+      buttonItems: [
+        for (final item in state.contextMenuButtonItems)
+          if (item.type == ContextMenuButtonType.paste)
+            ContextMenuButtonItem(
+              onPressed: () {
+                ContextMenuController.removeAny();
+                unawaited(_paste());
+              },
+              type: ContextMenuButtonType.paste,
+            )
+          else
+            item,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hint = widget.hint;
@@ -1641,24 +2146,41 @@ class _ChatComposerState extends State<ChatComposer> {
               onUp: _tagging ? () => _move(-1) : null,
               onDown: _tagging ? () => _move(1) : null,
               onTab: _tagging ? () => _tag(_matches[_highlight]) : null,
-              child: TextField(
-                controller: controller,
-                minLines: 1,
-                maxLines: 8,
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
-                style: AlphaType.body(15),
-                decoration: InputDecoration(
-                  hintText: attachments.isEmpty ? hint : 'Add a message…',
-                  hintStyle: AlphaType.body(15, color: AlphaColors.mute),
-                  filled: true,
-                  fillColor: Colors.transparent,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (node, event) {
+                  if (!chatDesktopClipboard ||
+                      widget.onPasteClipboard == null ||
+                      !_pasteKey(event)) {
+                    return KeyEventResult.ignored;
+                  }
+                  unawaited(_paste());
+                  return KeyEventResult.handled;
+                },
+                child: TextField(
+                  controller: controller,
+                  minLines: 1,
+                  maxLines: 8,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: AlphaType.body(15),
+                  contextMenuBuilder:
+                      chatDesktopClipboard && widget.onPasteClipboard != null
+                      ? _pasteMenu
+                      : null,
+                  decoration: InputDecoration(
+                    hintText: attachments.isEmpty ? hint : 'Add a message…',
+                    hintStyle: AlphaType.body(15, color: AlphaColors.mute),
+                    filled: true,
+                    fillColor: Colors.transparent,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                  ),
                 ),
               ),
             ),
@@ -1993,7 +2515,11 @@ class _TagList extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      ChatAvatar(name: people[index].name, size: 24),
+                      ChatAvatar(
+                        name: people[index].name,
+                        employeeId: people[index].employeeId,
+                        size: 24,
+                      ),
                       const SizedBox(width: 10),
                       Flexible(
                         child: Text(

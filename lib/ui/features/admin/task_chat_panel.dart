@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../data/chat/chat_link_preview.dart';
 import '../../../data/firestore/activity_log.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/project_directory.dart';
@@ -628,7 +629,10 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
               width: 36,
               child: grouped
                   ? null
-                  : ChatAvatar(name: author.isEmpty ? 'Someone' : author),
+                  : ChatAvatar(
+                      name: author.isEmpty ? 'Someone' : author,
+                      employeeId: note.authorId,
+                    ),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -682,6 +686,8 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
                         AlphaType.body(15, height: 1.45),
                       ),
                     ),
+                  for (final link in chatLinksIn(note.text).take(3))
+                    ChatLinkPreviewCard(url: link),
                   if (note.files.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Wrap(

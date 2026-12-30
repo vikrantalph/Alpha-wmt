@@ -771,7 +771,11 @@ class _BalanceCard extends StatelessWidget {
           if (showName) ...[
             Row(
               children: [
-                ChatAvatar(name: balance.name, size: 24),
+                ChatAvatar(
+                  name: balance.name,
+                  employeeId: balance.employeeId,
+                  size: 24,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -874,7 +878,11 @@ class _AwayToday extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      ChatAvatar(name: item.name, size: 24),
+                      ChatAvatar(
+                        name: item.name,
+                        employeeId: item.employeeId,
+                        size: 24,
+                      ),
                       const SizedBox(width: 8),
                       Text(
                         item.name.split(' ').first,
@@ -985,7 +993,11 @@ class _RequestCard extends StatelessWidget {
                       Row(
                         children: [
                           if (showName) ...[
-                            ChatAvatar(name: item.name, size: 22),
+                            ChatAvatar(
+                              name: item.name,
+                              employeeId: item.employeeId,
+                              size: 22,
+                            ),
                             const SizedBox(width: 8),
                           ],
                           Expanded(

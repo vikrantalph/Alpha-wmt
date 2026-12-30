@@ -44,6 +44,18 @@ void main() {
     expect(find.byType(Switch), findsNWidgets(2));
   });
 
+  testWidgets('profile offers an upload image option for the display picture', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    await pumpProfile(tester);
+
+    expect(find.text('Upload image'), findsOneWidget);
+    expect(find.byIcon(Icons.photo_camera_outlined), findsOneWidget);
+  });
+
   testWidgets('desktop profile hides the notification toggles', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);

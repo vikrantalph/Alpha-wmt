@@ -4,6 +4,7 @@ import '../../../app_const.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../time/project_calendar_tasks.dart';
 
@@ -28,7 +29,7 @@ class _DayPerson {
 
 enum _CalendarPane { punch, task }
 
-class _AdminWeekViewState extends State<AdminWeekView> {
+class _AdminWeekViewState extends State<AdminWeekView> with ReloadOnRefresh {
   List<OfficePerson> _roster = const [];
   List<PunchMark> _marks = const [];
   List<OfficeTask> _tasks = const [];
@@ -65,6 +66,9 @@ class _AdminWeekViewState extends State<AdminWeekView> {
     });
     _load();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final start = DateTime(_month.year, _month.month);

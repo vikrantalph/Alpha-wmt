@@ -7,6 +7,7 @@ import '../../../data/notifications/notify_prefs.dart';
 import '../../../data/notifications/punch_reminders.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/brand_logo.dart';
@@ -307,7 +308,8 @@ class _NotificationPrefs extends StatefulWidget {
   State<_NotificationPrefs> createState() => _NotificationPrefsState();
 }
 
-class _NotificationPrefsState extends State<_NotificationPrefs> {
+class _NotificationPrefsState extends State<_NotificationPrefs>
+    with ReloadOnRefresh {
   bool _notifications = true;
   bool _messages = true;
   bool _ready = false;
@@ -318,6 +320,9 @@ class _NotificationPrefsState extends State<_NotificationPrefs> {
     super.initState();
     _load();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final notifications = await NotifyPrefs.notificationsOn();

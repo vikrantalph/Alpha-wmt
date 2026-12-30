@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../../data/firestore/project_directory.dart';
 import '../../../app_const.dart';
 import '../../core/widgets/ai_markdown.dart';
@@ -9,6 +10,7 @@ import 'related_files_panel.dart';
 import 'project_task_form.dart';
 import 'project_task_manager.dart';
 import '../../../data/firestore/project_task_directory.dart';
+import '../../../data/firestore/task_chat_directory.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import 'project_access.dart';
@@ -82,7 +84,7 @@ class _ProjectRecords extends StatefulWidget {
   State<_ProjectRecords> createState() => _ProjectRecordsState();
 }
 
-class _ProjectRecordsState extends State<_ProjectRecords> {
+class _ProjectRecordsState extends State<_ProjectRecords> with ReloadOnRefresh {
   List<ProjectRecord> _records = const [];
   bool _loading = true;
   String? _error;
@@ -117,6 +119,81 @@ class _ProjectRecordsState extends State<_ProjectRecords> {
           record,
     ];
   }
+
+  Future<void> _delete(ProjectRecord record) async {
+    if (!ProjectAccess(SessionScope.of(context)).isAdmin) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: AlphaColors.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: const BorderSide(color: AlphaColors.line),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Delete project?', style: AlphaType.display(28)),
+              const SizedBox(height: 10),
+              Text(
+                '${record.name} and its project tasks will be removed.',
+                style: AlphaType.body(14, color: AlphaColors.mist),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(
+                      'Cancel',
+                      style: AlphaType.body(14, color: AlphaColors.mist),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: Text(
+                      'Delete',
+                      style: AlphaType.body(
+                        14,
+                        weight: FontWeight.w700,
+                        color: AlphaColors.warning,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        ),
+      ),
+    );
+    if (yes != true || !mounted) return;
+    try {
+      final tasks = await ProjectTaskDirectory.loadFor(record);
+      await ProjectDirectory.removeProject(record);
+      for (final task in tasks) {
+        await const TaskChatDirectory().deleteChat(task);
+      }
+      if (!mounted) return;
+      await _load();
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The project was not deleted.')),
+      );
+    }
+  }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     try {
@@ -255,6 +332,9 @@ class _ProjectRecordsState extends State<_ProjectRecords> {
                       width: width,
                       child: _ProjectCard(
                         record: record,
+                        onDelete: ProjectAccess(SessionScope.of(context)).isAdmin
+                            ? () => _delete(record)
+                            : null,
                         onTap: () async {
                           await Navigator.of(context).push<bool>(
                             MaterialPageRoute<bool>(
@@ -276,10 +356,48 @@ class _ProjectRecordsState extends State<_ProjectRecords> {
 }
 
 class _ProjectCard extends StatelessWidget {
-  const _ProjectCard({required this.record, required this.onTap});
+  const _ProjectCard({
+    required this.record,
+    required this.onTap,
+    this.onDelete,
+  });
 
   final ProjectRecord record;
   final VoidCallback onTap;
+  final VoidCallback? onDelete;
+
+  Future<void> _menu(BuildContext context, Offset position) async {
+    final onDelete = this.onDelete;
+    if (onDelete == null) return;
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      color: AlphaColors.panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AlphaColors.line),
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            'Delete',
+            style: AlphaType.body(
+              14,
+              weight: FontWeight.w700,
+              color: AlphaColors.warning,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (choice == 'delete') onDelete();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -294,6 +412,9 @@ class _ProjectCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
         onTap: onTap,
+        onSecondaryTapDown: onDelete == null
+            ? null
+            : (details) => _menu(context, details.globalPosition),
         child: Ink(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(22),
@@ -334,11 +455,11 @@ class _ProjectCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 18),
-                Text(
+                AlphaDisplayText(
                   record.name,
+                  size: 30,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AlphaType.display(30),
                 ),
                 if (description.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -460,7 +581,7 @@ class _ProjectDetail extends StatefulWidget {
   State<_ProjectDetail> createState() => _ProjectDetailState();
 }
 
-class _ProjectDetailState extends State<_ProjectDetail> {
+class _ProjectDetailState extends State<_ProjectDetail> with ReloadOnRefresh {
   late ProjectRecord _record = widget.record;
   List<ProjectTask> _projectTasks = const [];
   bool _loadingTasks = true;
@@ -471,6 +592,25 @@ class _ProjectDetailState extends State<_ProjectDetail> {
   void initState() {
     super.initState();
     _loadTasks();
+  }
+
+  @override
+  Future<void> reloadView() async {
+    try {
+      final records = await ProjectDirectory.loadProjects();
+      if (!mounted) return;
+      for (final record in records) {
+        final same = _record.id.isNotEmpty
+            ? record.id == _record.id
+            : record.name.toLowerCase() == _record.name.toLowerCase();
+        if (!same) continue;
+        setState(() => _record = record);
+        break;
+      }
+    } on Object {
+      // The task list below still reloads.
+    }
+    await _loadTasks();
   }
 
   Future<void> _loadTasks() async {
@@ -717,6 +857,88 @@ class _ProjectDetailState extends State<_ProjectDetail> {
     await _loadTasks();
   }
 
+  Future<void> _deleteTask(ProjectTask task) async {
+    if (!ProjectAccess(SessionScope.of(context)).canDeleteTask(_record)) {
+      return;
+    }
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: AlphaColors.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: const BorderSide(color: AlphaColors.line),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Delete project task?', style: AlphaType.display(28)),
+              const SizedBox(height: 10),
+              Text(
+                '${task.heading} and its board tasks will be removed.',
+                style: AlphaType.body(14, color: AlphaColors.mist),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(
+                      'Cancel',
+                      style: AlphaType.body(14, color: AlphaColors.mist),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: Text(
+                      'Delete',
+                      style: AlphaType.body(
+                        14,
+                        weight: FontWeight.w700,
+                        color: AlphaColors.warning,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        ),
+      ),
+    );
+    if (yes != true || !mounted) return;
+    try {
+      await ProjectTaskDirectory.remove(task);
+      await const TaskChatDirectory().deleteChat(task);
+      if (!mounted) return;
+      setState(() {
+        _projectTasks = [
+          for (final item in _projectTasks)
+            if (!(task.id.isNotEmpty && item.id == task.id) &&
+                !(task.id.isEmpty &&
+                    item.id.isEmpty &&
+                    item.heading == task.heading &&
+                    item.createdAt == task.createdAt))
+              item,
+        ];
+        _changed = true;
+      });
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The project task was not deleted.')),
+      );
+    }
+  }
+
   Widget _taskSections() {
     if (_loadingTasks) {
       return const Padding(
@@ -802,6 +1024,12 @@ class _ProjectDetailState extends State<_ProjectDetail> {
                   child: _ProjectTaskTile(
                     task: task,
                     onTap: () => _openTask(task),
+                    onDelete:
+                        ProjectAccess(
+                          SessionScope.of(context),
+                        ).canDeleteTask(_record)
+                        ? () => _deleteTask(task)
+                        : null,
                   ),
                 ),
             ],
@@ -919,11 +1147,11 @@ class _ProjectDetailState extends State<_ProjectDetail> {
                                 ),
                               ),
                               const SizedBox(height: 4),
-                              Text(
+                              AlphaDisplayText(
                                 record.name,
+                                size: 40,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: AlphaType.display(40),
                               ),
                               const SizedBox(height: 18),
                               Wrap(
@@ -1371,10 +1599,48 @@ class _TaskChip extends StatelessWidget {
 }
 
 class _ProjectTaskTile extends StatelessWidget {
-  const _ProjectTaskTile({required this.task, required this.onTap});
+  const _ProjectTaskTile({
+    required this.task,
+    required this.onTap,
+    this.onDelete,
+  });
 
   final ProjectTask task;
   final VoidCallback onTap;
+  final VoidCallback? onDelete;
+
+  Future<void> _menu(BuildContext context, Offset position) async {
+    final onDelete = this.onDelete;
+    if (onDelete == null) return;
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      color: AlphaColors.panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AlphaColors.line),
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            'Delete',
+            style: AlphaType.body(
+              14,
+              weight: FontWeight.w700,
+              color: AlphaColors.warning,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (choice == 'delete') onDelete();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1391,6 +1657,9 @@ class _ProjectTaskTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
+        onSecondaryTapDown: onDelete == null
+            ? null
+            : (details) => _menu(context, details.globalPosition),
         child: Ink(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
@@ -1469,14 +1738,12 @@ class _ProjectTaskTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 16),
-              Text(
+              AlphaDisplayText(
                 task.heading,
+                size: 26,
+                color: task.active ? AlphaColors.white : AlphaColors.mute,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AlphaType.display(
-                  26,
-                  color: task.active ? AlphaColors.white : AlphaColors.mute,
-                ),
               ),
               if (task.description.trim().isNotEmpty) ...[
                 const SizedBox(height: 8),

@@ -40,7 +40,6 @@ function roomOpen(sessions, roomId) {
   if (!room) return false;
   return sessions.some(
     (session) =>
-      session.platform === 'software' &&
       session.open === true &&
       String(session.open_room || '') === room,
   );
@@ -76,6 +75,26 @@ async function adminIdSet(db) {
   const adminIds = config.get('admin_ids');
   if (!Array.isArray(adminIds)) return new Set();
   return new Set(adminIds.map(keyOf).filter(Boolean));
+}
+
+async function deviceTokensFor(db, ids) {
+  const tokens = [];
+  const seen = new Set();
+  const wanted = ids == null ? null : new Set([...ids].map(keyOf).filter(Boolean));
+  if (wanted && wanted.size === 0) return tokens;
+  const users = await db.collection('user').get();
+  for (const doc of users.docs) {
+    const id = keyOf(doc.get('employee_id') || doc.id);
+    const docId = keyOf(doc.id);
+    if (wanted && !wanted.has(id) && !wanted.has(docId)) continue;
+    for (const field of ['fcm_token', 'fcm_token_software']) {
+      const token = doc.get(field);
+      if (typeof token !== 'string' || !token.trim() || seen.has(token.trim())) continue;
+      seen.add(token.trim());
+      tokens.push(token.trim());
+    }
+  }
+  return tokens;
 }
 
 async function tokensFor(db, ids, { roomId = '', kind = '' } = {}) {
@@ -278,6 +297,7 @@ exports.notifyChatMessage = onValueCreated(
     }
     recipients.delete(sender);
     if (recipients.size === 0) return;
+    const senderTokens = new Set(await deviceTokensFor(getFirestore(), [sender]));
 
     const senderName = String(message.sender_name || '').trim();
     const thread = String(message.thread_id || '').trim();
@@ -286,7 +306,8 @@ exports.notifyChatMessage = onValueCreated(
     const inChannel = isPrivate || (channel.exists() && !roomId.startsWith('dm_'));
     const body = inChannel && senderName ? `${senderName}: ${bodyText}` : bodyText;
 
-    const tokens = await tokensFor(getFirestore(), recipients, { roomId, kind: 'chat' });
+    const tokens = (await tokensFor(getFirestore(), recipients, { roomId, kind: 'chat' }))
+      .filter((token) => !senderTokens.has(token));
     const sent = await sendPush(tokens, {
       title: title.slice(0, 80),
       body: body.slice(0, 180),
@@ -362,6 +383,132 @@ exports.notifyPunchIn = onCall({ region: 'asia-south2', invoker: 'public' }, asy
   return { sent };
 });
 
+function parseClock(value) {
+  const match = String(value || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
+  return { hour, minute };
+}
+
+function parseBuffer(value) {
+  if (value == null || value === '') return 0;
+  const minutes = Number(value);
+  if (!Number.isFinite(minutes)) return 0;
+  return Math.max(0, Math.min(60, Math.round(minutes)));
+}
+
+function istClock(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value]),
+  );
+  return {
+    hour: Number(parts.hour),
+    minute: Number(parts.minute),
+    second: Number(parts.second),
+  };
+}
+
+function punchInTooLate({ at, employeeId, start, bufferMinutes }) {
+  const clock = istClock(at);
+  if (!clock || !start) return false;
+  const startMinutes = start.hour * 60 + start.minute;
+  const closeMinutes =
+    keyOf(employeeId) === 'AT01'
+      ? startMinutes + 120
+      : startMinutes + parseBuffer(bufferMinutes) + 15;
+  const nowMinutes = clock.hour * 60 + clock.minute + clock.second / 60;
+  return nowMinutes > closeMinutes;
+}
+
+function leadIdFor(departments, department) {
+  const name = String(department || '').trim().toLowerCase();
+  if (!name || !Array.isArray(departments)) return '';
+  for (const item of departments) {
+    if (!item || typeof item !== 'object') continue;
+    if (String(item.name || '').trim().toLowerCase() === name) {
+      return keyOf(item.lead_id);
+    }
+  }
+  return '';
+}
+
+async function userDepartment(db, employeeId) {
+  const id = keyOf(employeeId);
+  if (!id) return '';
+  const direct = await db.collection('user').doc(id).get();
+  const fromDoc = String(direct.get('department') || '').trim();
+  if (fromDoc) return fromDoc;
+  const users = await db.collection('user').get();
+  for (const doc of users.docs) {
+    if (keyOf(doc.get('employee_id') || doc.id) === id) {
+      return String(doc.get('department') || '').trim();
+    }
+  }
+  return '';
+}
+
+/// After punch in closes, a blocked punch-in attempt notifies that person's
+/// team lead and the admins.
+exports.notifyLatePunch = onDocumentCreated(
+  { document: 'late_punch/{requestId}', region: 'asia-south2' },
+  async (event) => {
+    const data = event.data?.data() || {};
+    const employeeId = keyOf(data.employee_id);
+    if (!employeeId) return;
+    const db = getFirestore();
+    const config = await db.doc('appconst/config').get();
+    const timing = config.get('company_timing') || {};
+    const start = parseClock(timing.start || timing.punch_in) || { hour: 10, minute: 0 };
+    const buffer = timing.buffer ?? timing.buffer_minutes ?? config.get('buffer_minutes') ?? 0;
+    const attempted = data.attempted_at || data.sent_at || new Date().toISOString();
+    if (!punchInTooLate({ at: attempted, employeeId, start, bufferMinutes: buffer })) {
+      return;
+    }
+    const adminIds = config.get('admin_ids');
+    const department =
+      String(data.department || '').trim() || (await userDepartment(db, employeeId));
+    const leadId =
+      leadIdFor(config.get('departments'), department) || keyOf(data.lead_id);
+    const ids = new Set();
+    if (Array.isArray(adminIds)) {
+      for (const raw of adminIds) {
+        const id = keyOf(raw);
+        if (id && id !== employeeId) ids.add(id);
+      }
+    }
+    if (leadId && leadId !== employeeId) ids.add(leadId);
+    if (ids.size === 0) return;
+    const name = String(data.name || employeeId).trim() || employeeId;
+    const clock = istClock(attempted);
+    const time = clock
+      ? `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`
+      : '';
+    const body = String(data.body || '').trim() ||
+      (time
+        ? `${name} tried to punch in at ${time}. Punch in is closed.`
+        : `${name} tried to punch in after punch in closed.`);
+    const tokens = await tokensFor(db, [...ids]);
+    const sent = await sendPush(tokens, {
+      title: 'Late punch in',
+      body: body.slice(0, 180),
+      kind: 'late_punch',
+    });
+    console.log(`Late punch alert sent to ${sent} device(s) for ${employeeId}`);
+  },
+);
+
 /// Sends task, leave, mention, comment, and activity pushes, including when
 /// the phone or Mac app is killed.
 exports.notifyPushOutbox = onDocumentCreated(
@@ -380,9 +527,8 @@ exports.notifyPushOutbox = onDocumentCreated(
       : null;
     const db = getFirestore();
     let tokens = await tokensFor(db, ids, { roomId, kind });
-    if (except && ids == null) {
-      const skip = await tokensFor(db, [except], { roomId, kind });
-      const skipSet = new Set(skip);
+    if (except) {
+      const skipSet = new Set(await deviceTokensFor(db, [except]));
       tokens = tokens.filter((token) => !skipSet.has(token));
     }
     console.log(`Outbox tokens ${tokens.length} for ${kind}`);

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../data/music/music_controller.dart';
 import '../../../domain/models/music.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import 'sound_wave.dart';
 import 'tools_widgets.dart';
 
@@ -23,13 +24,19 @@ class MusicView extends StatefulWidget {
   State<MusicView> createState() => _MusicViewState();
 }
 
-class _MusicViewState extends State<MusicView> {
+class _MusicViewState extends State<MusicView> with ReloadOnRefresh {
   final _search = TextEditingController();
   String? _playlistId;
   bool _busy = false;
   bool _showQueue = false;
 
   MusicController get music => widget.music;
+
+  @override
+  Future<void> reloadView() async {
+    music.start();
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {

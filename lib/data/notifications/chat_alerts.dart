@@ -1,8 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'local_alert.dart';
 import 'notify_prefs.dart';
-import 'task_chat_link.dart';
+import 'push_link.dart';
 
 class ChatAlerts {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -46,13 +47,21 @@ class ChatAlerts {
   static Future<void> show({
     required String title,
     required String body,
+    String roomId = '',
   }) async {
     try {
+      if (!showLocalChatAlert()) return;
       if (!await NotifyPrefs.allows(kind: 'chat')) return;
       if (!_ready) {
         await _plugin.initialize(
-          onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
+          onDidReceiveNotificationResponse: PushLink.onLocalTap,
           settings: const InitializationSettings(
+            android: AndroidInitializationSettings('ic_stat_punch'),
+            iOS: DarwinInitializationSettings(
+              requestAlertPermission: false,
+              requestBadgePermission: false,
+              requestSoundPermission: false,
+            ),
             macOS: DarwinInitializationSettings(
               requestAlertPermission: false,
               requestBadgePermission: false,
@@ -77,6 +86,7 @@ class ChatAlerts {
         title: title,
         body: body,
         notificationDetails: _details,
+        payload: pushPayload(kind: 'chat', roomId: roomId),
       );
     } on Object catch (error, stack) {
       debugPrint('Chat notification was not shown: $error\n$stack');

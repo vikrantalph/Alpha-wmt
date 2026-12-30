@@ -15,6 +15,7 @@ import '../../../data/notifications/task_notifications.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import '../../core/widgets/enter_to_send.dart';
+import '../chat/chat_message.dart';
 import 'note_media_viewer.dart';
 
 const _mentionColor = Color(0xFF8AB4FF);
@@ -513,15 +514,6 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
     );
   }
 
-  String _when(DateTime? value) {
-    if (value == null) return '';
-    final local = value.toLocal();
-    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
-    final minute = local.minute.toString().padLeft(2, '0');
-    final period = local.hour < 12 ? 'AM' : 'PM';
-    return '${local.day} ${monthShort(local)} ${local.year}, $hour:$minute $period';
-  }
-
   Future<void> _send() async {
     if (_saving) return;
     final text = _note.text.trim();
@@ -590,70 +582,121 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
     }
   }
 
-  Widget _message(TaskChatMessage message) {
+  Widget _entry(TaskChatMessage message, TaskChatMessage? previous) {
+    final at = message.note.createdAt?.toLocal();
+    final before = previous?.note.createdAt?.toLocal();
+    final newDay = at != null && (before == null || !isSameDay(before, at));
+    final grouped =
+        !newDay &&
+        previous != null &&
+        previous.note.authorId.trim().toUpperCase() ==
+            message.note.authorId.trim().toUpperCase() &&
+        at != null &&
+        before != null &&
+        at.difference(before) < const Duration(minutes: 5);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (newDay) DayDivider(day: dateOnly(at)),
+        _message(message, grouped: grouped),
+      ],
+    );
+  }
+
+  Widget _message(TaskChatMessage message, {required bool grouped}) {
     final note = message.note;
     final author = note.authorName.trim().isEmpty
         ? note.authorId
         : note.authorName.trim();
-    final when = _when(note.createdAt);
+    final when = note.createdAt == null
+        ? ''
+        : formatHm(note.createdAt!.toLocal());
     final me = widget.author.id.trim().toUpperCase();
     final mentionsMe = message.mentions.any(
       (person) => me.isNotEmpty && person.id.trim().toUpperCase() == me,
     );
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AlphaColors.panel,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: mentionsMe
-              ? _mentionColor.withValues(alpha: 0.5)
-              : AlphaColors.line,
+    return ColoredBox(
+      color: mentionsMe
+          ? _mentionColor.withValues(alpha: 0.08)
+          : Colors.transparent,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, grouped ? 2 : 10, 20, 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 36,
+              child: grouped
+                  ? null
+                  : ChatAvatar(name: author.isEmpty ? 'Someone' : author),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!grouped)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              author.isEmpty ? 'Someone' : author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AlphaType.body(
+                                15,
+                                weight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          if (when.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              when,
+                              style: AlphaType.body(
+                                12,
+                                color: AlphaColors.mute,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  if (message.fromTask.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Text(
+                        'Note on ${message.fromTask}',
+                        style: AlphaType.body(12, color: AlphaColors.mute),
+                      ),
+                    ),
+                  if (note.text.isNotEmpty)
+                    SelectableText.rich(
+                      _withMentions(
+                        note.text,
+                        message.mentions,
+                        AlphaType.body(15, height: 1.45),
+                      ),
+                    ),
+                  if (note.files.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final file in note.files) _attachment(file),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  author.isEmpty ? 'Someone' : author,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AlphaType.body(13, weight: FontWeight.w700),
-                ),
-              ),
-              if (when.isNotEmpty)
-                Text(when, style: AlphaType.body(11, color: AlphaColors.mute)),
-            ],
-          ),
-          if (message.fromTask.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Note on ${message.fromTask}',
-              style: AlphaType.body(11, color: AlphaColors.mute),
-            ),
-          ],
-          if (note.text.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            SelectableText.rich(
-              _withMentions(
-                note.text,
-                message.mentions,
-                AlphaType.body(14, height: 1.45),
-              ),
-            ),
-          ],
-          if (note.files.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [for (final file in note.files) _attachment(file)],
-            ),
-          ],
-        ],
       ),
     );
   }
@@ -725,14 +768,23 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
       focusNode: _focus,
       autofocus: desktop,
       readOnly: _saving,
-      minLines: 2,
-      maxLines: 5,
+      minLines: 1,
+      maxLines: 8,
+      keyboardType: TextInputType.multiline,
+      textInputAction: TextInputAction.newline,
       textCapitalization: TextCapitalization.sentences,
-      style: AlphaType.body(14),
+      style: AlphaType.body(15),
       decoration: InputDecoration(
-        hintText: _note.people.isEmpty
-            ? 'Write a message'
-            : 'Write a message, or type @ to mention someone',
+        hintText: 'Message ${widget.task.heading}',
+        hintStyle: AlphaType.body(15, color: AlphaColors.mute),
+        filled: true,
+        fillColor: Colors.transparent,
+        isDense: true,
+        contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
       ),
     );
     if (!desktop) return field;
@@ -757,26 +809,31 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
+        Container(
+          height: 60,
+          padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: AlphaColors.line)),
+          ),
           child: Row(
             children: [
               Expanded(
                 child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.task.heading.toUpperCase(),
+                      widget.task.heading,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AlphaType.mark(
-                        11,
-                        color: AlphaColors.mist,
-                        tracking: 2,
-                      ),
+                      style: AlphaType.body(17, weight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 4),
-                    Text('Chats', style: AlphaType.display(28)),
+                    Text(
+                      'Chats',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AlphaType.body(12, color: AlphaColors.mute),
+                    ),
                   ],
                 ),
               ),
@@ -788,7 +845,6 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
             ],
           ),
         ),
-        const Divider(height: 1, color: AlphaColors.line),
         Expanded(
           child: _loading
               ? const Center(
@@ -801,168 +857,197 @@ class _TaskChatPanelState extends State<TaskChatPanel> {
                     style: AlphaType.body(14, color: AlphaColors.mute),
                   ),
                 )
-              : Align(
-                  alignment: Alignment.topCenter,
-                  child: ListView.separated(
-                    reverse: true,
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
-                    itemCount: _messages.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) =>
-                        _message(_messages[_messages.length - 1 - index]),
-                  ),
+              : ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
+                  itemCount: _messages.length,
+                  itemBuilder: (context, index) {
+                    final at = _messages.length - 1 - index;
+                    return _entry(
+                      _messages[at],
+                      at > 0 ? _messages[at - 1] : null,
+                    );
+                  },
                 ),
         ),
         if (!widget.readOnly) ...[
-          const Divider(height: 1, color: AlphaColors.line),
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_matches.isNotEmpty) _picker(),
-                _field(),
-                if (_pending.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 160),
-                    child: ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final file in _pending)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Container(
-                              padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-                              decoration: BoxDecoration(
-                                color: AlphaColors.ink,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AlphaColors.line),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Row(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: AlphaColors.ink,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AlphaColors.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_matches.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                      child: _picker(),
+                    ),
+                  _field(),
+                  if (_pending.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 160),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final file in _pending)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Container(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    6,
+                                    4,
+                                    6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AlphaColors.panel,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: AlphaColors.line),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
                                     children: [
-                                      Icon(
-                                        _fileIcon(
-                                          TaskManagerNoteFile(
-                                            name: file.name,
-                                            url: '',
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            _fileIcon(
+                                              TaskManagerNoteFile(
+                                                name: file.name,
+                                                url: '',
+                                              ),
+                                            ),
+                                            size: 18,
+                                            color: AlphaColors.mist,
                                           ),
-                                        ),
-                                        size: 18,
-                                        color: AlphaColors.mist,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          file.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: AlphaType.body(13),
-                                        ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              file.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AlphaType.body(13),
+                                            ),
+                                          ),
+                                          if (_saving &&
+                                              _progress.containsKey(file.name))
+                                            Text(
+                                              '${((_progress[file.name] ?? 0) * 100).round()}%',
+                                              style: AlphaType.body(
+                                                11,
+                                                color: AlphaColors.mute,
+                                              ),
+                                            ),
+                                          IconButton(
+                                            tooltip: 'Remove',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: _saving
+                                                ? null
+                                                : () => setState(
+                                                    () => _pending.remove(file),
+                                                  ),
+                                            icon: const Icon(
+                                              Icons.close,
+                                              size: 16,
+                                              color: AlphaColors.mist,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                       if (_saving &&
                                           _progress.containsKey(file.name))
-                                        Text(
-                                          '${((_progress[file.name] ?? 0) * 100).round()}%',
-                                          style: AlphaType.body(
-                                            11,
-                                            color: AlphaColors.mute,
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                            bottom: 4,
+                                          ),
+                                          child: LinearProgressIndicator(
+                                            value: _progress[file.name],
+                                            color: AlphaColors.white,
+                                            backgroundColor: AlphaColors.line,
                                           ),
                                         ),
-                                      IconButton(
-                                        tooltip: 'Remove',
-                                        visualDensity: VisualDensity.compact,
-                                        onPressed: _saving
-                                            ? null
-                                            : () => setState(
-                                                () => _pending.remove(file),
-                                              ),
-                                        icon: const Icon(
-                                          Icons.close,
-                                          size: 16,
-                                          color: AlphaColors.mist,
-                                        ),
-                                      ),
                                     ],
                                   ),
-                                  if (_saving &&
-                                      _progress.containsKey(file.name))
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        right: 8,
-                                        bottom: 4,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+                      child: Text(
+                        _error!,
+                        style: AlphaType.body(13, color: AlphaColors.warning),
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Attach a file',
+                          onPressed: _saving ? null : _pickFiles,
+                          icon: const Icon(
+                            Icons.add_circle_outline,
+                            size: 20,
+                            color: AlphaColors.mist,
+                          ),
+                        ),
+                        if (_note.people.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Tag someone',
+                            onPressed: _saving ? null : _startMention,
+                            icon: const Icon(
+                              Icons.alternate_email,
+                              size: 20,
+                              color: AlphaColors.mist,
+                            ),
+                          ),
+                        const Spacer(),
+                        Tooltip(
+                          message: 'Send',
+                          child: Material(
+                            color: AlphaColors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: _saving ? null : _send,
+                              child: SizedBox(
+                                width: 36,
+                                height: 32,
+                                child: _saving
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(9),
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: AlphaColors.mist,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.send,
+                                        size: 16,
+                                        color: AlphaColors.black,
                                       ),
-                                      child: LinearProgressIndicator(
-                                        value: _progress[file.name],
-                                        color: AlphaColors.white,
-                                        backgroundColor: AlphaColors.line,
-                                      ),
-                                    ),
-                                ],
                               ),
                             ),
                           ),
+                        ),
                       ],
                     ),
                   ),
                 ],
-                if (_error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _error!,
-                    style: AlphaType.body(13, color: AlphaColors.warning),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Attach image, audio, or file',
-                      onPressed: _saving ? null : _pickFiles,
-                      icon: const Icon(
-                        Icons.attach_file,
-                        color: AlphaColors.white,
-                      ),
-                    ),
-                    if (_note.people.isNotEmpty)
-                      IconButton(
-                        tooltip: 'Mention someone',
-                        onPressed: _saving ? null : _startMention,
-                        icon: const Icon(
-                          Icons.alternate_email,
-                          color: AlphaColors.white,
-                        ),
-                      ),
-                    const Spacer(),
-                    Material(
-                      color: AlphaColors.white,
-                      borderRadius: BorderRadius.circular(999),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: _saving ? null : _send,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 22,
-                            vertical: 12,
-                          ),
-                          child: Text(
-                            _saving ? 'SENDING...' : 'SEND',
-                            style: AlphaType.mark(
-                              12,
-                              color: AlphaColors.black,
-                              tracking: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         ],
@@ -1032,23 +1117,27 @@ class TaskChatButtonState extends State<TaskChatButton> {
   void _listen() {
     void failed(Object error) =>
         debugPrint('Task chat count was not loaded: $error');
-    _messagesWatch = widget.store.watch(widget.task).listen((messages) {
-      if (!mounted) return;
-      setState(() => _messages = messages);
-      if (_reading) _markSeen();
-    }, onError: failed);
-    _seenWatch = widget.store.watchSeen(widget.task, widget.employeeId).listen((
-      seen,
-    ) {
-      if (!mounted) return;
-      setState(() {
-        _seenLoaded = true;
-        final current = _seen;
-        if (seen != null && (current == null || seen.isAfter(current))) {
-          _seen = seen;
-        }
-      });
-    }, onError: failed);
+    try {
+      _messagesWatch = widget.store.watch(widget.task).listen((messages) {
+        if (!mounted) return;
+        setState(() => _messages = messages);
+        if (_reading) _markSeen();
+      }, onError: failed);
+      _seenWatch = widget.store
+          .watchSeen(widget.task, widget.employeeId)
+          .listen((seen) {
+            if (!mounted) return;
+            setState(() {
+              _seenLoaded = true;
+              final current = _seen;
+              if (seen != null && (current == null || seen.isAfter(current))) {
+                _seen = seen;
+              }
+            });
+          }, onError: failed);
+    } on Object catch (error) {
+      failed(error);
+    }
   }
 
   void _markSeen() {

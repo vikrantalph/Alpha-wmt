@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import 'data/firestore/leave_directory.dart';
 import 'data/notifications/agency_push.dart';
 import 'data/notifications/device_activity.dart';
 import 'ui/core/alpha_theme.dart';
+import 'ui/core/view_refresh.dart';
 import 'ui/core/widgets/connection_banner.dart';
 import 'ui/core/session_scope.dart';
 import 'ui/features/shell/app_shell.dart';
@@ -31,6 +34,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
   final SessionController _session = SessionController();
   bool _splashDone = false;
   bool _restoreDone = false;
+  bool _configReady = false;
   bool _identified = false;
   bool _welcomed = false;
   int _epoch = 0;
@@ -40,6 +44,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_lockIfUpdate);
+    ViewRefresh.bindApp(_refreshApp);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       AgencyPush.askPermission();
     });
@@ -47,6 +52,9 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
       await AppConstDirectory.ensure();
       final found = await _session.restore();
       if (found) {
+        // A saved login skips the sign-in screen. Upload the current FCM
+        // token again so this open is registered the same way as a login.
+        unawaited(AgencyPush.publishWhenReady());
         final requests = await LeaveDirectory.everyone();
         if (requests != null) {
           await LeaveDirectory.syncBalances(requests);
@@ -54,6 +62,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
       }
       if (!mounted) return;
       setState(() {
+        _configReady = true;
         _restoreDone = true;
         _identified = found;
       });
@@ -64,7 +73,20 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
     }();
   }
 
+  Future<void> _refreshApp() async {
+    await AppConstDirectory.ensure();
+    if (_session.account != null) {
+      await _session.syncPunchState();
+      await _session.reloadTasks();
+      await _session.refreshActivityUnread();
+    }
+    if (mounted) setState(() {});
+  }
+
   bool get _updateRequired {
+    // Wait for the studio config. The cold-start placeholder is not a
+    // required software version.
+    if (!_configReady) return false;
     final desktop =
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS;
@@ -81,6 +103,7 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
 
   @override
   void dispose() {
+    ViewRefresh.unbindApp();
     _session.removeListener(_lockIfUpdate);
     WidgetsBinding.instance.removeObserver(this);
     _session.dispose();
@@ -120,10 +143,12 @@ class _AlphaWorkforceAppState extends State<AlphaWorkforceApp>
                 maxScaleFactor: 1.2,
               ),
             ),
-            child: ConnectionBanner(
-              child: _updateRequired
-                  ? const ForceUpdateView()
-                  : child ?? const SizedBox.shrink(),
+            child: RefreshShortcuts(
+              child: ConnectionBanner(
+                child: _updateRequired
+                    ? const ForceUpdateView()
+                    : child ?? const SizedBox.shrink(),
+              ),
             ),
           );
         },

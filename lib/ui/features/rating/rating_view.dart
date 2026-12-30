@@ -5,6 +5,7 @@ import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/rating_directory.dart';
 import '../../../domain/models/rating.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/session_scope.dart';
 import 'rating_widgets.dart';
 
@@ -16,7 +17,7 @@ class RatingView extends StatefulWidget {
   State<RatingView> createState() => _RatingViewState();
 }
 
-class _RatingViewState extends State<RatingView> {
+class _RatingViewState extends State<RatingView> with ReloadOnRefresh {
   final _comment = TextEditingController();
   final Map<String, int> _scores = {};
   final String _month = ratingMonthKey(DateTime.now());
@@ -46,6 +47,9 @@ class _RatingViewState extends State<RatingView> {
     _comment.dispose();
     super.dispose();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final session = SessionScope.of(context);

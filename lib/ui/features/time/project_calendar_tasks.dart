@@ -288,7 +288,10 @@ class _ProjectCalendarTasksState extends State<ProjectCalendarTasks> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(_capitalized(task.heading), style: AlphaType.display(22)),
+                AlphaDisplayText(
+                  _capitalized(task.heading),
+                  size: 22,
+                ),
                 const SizedBox(height: 8),
                 Text(
                   '${_day(task.startDate)}  –  ${_day(task.endDate)}'

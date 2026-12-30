@@ -227,6 +227,14 @@ class TaskChatDirectory extends TaskChatStore {
         );
   }
 
+  Future<void> deleteChat(ProjectTask task) async {
+    final chat = taskChatKey(task);
+    final messages = await _messages.where('chat', isEqualTo: chat).get();
+    for (final doc in messages.docs) {
+      await doc.reference.delete();
+    }
+  }
+
   @override
   Future<void> send(ProjectTask task, TaskChatMessage message) {
     return _messages.doc(message.note.id).set({

@@ -6,8 +6,10 @@ import '../../../data/firestore/project_directory.dart';
 import '../../../data/firestore/project_task_directory.dart';
 import '../../../app_const.dart';
 import '../../../data/firestore/task_manager_directory.dart';
+import 'project_access.dart';
 import '../../../data/notifications/task_notifications.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 
@@ -36,7 +38,8 @@ class TaskManagerBoard extends StatefulWidget {
   State<TaskManagerBoard> createState() => _TaskManagerBoardState();
 }
 
-class _TaskManagerBoardState extends State<TaskManagerBoard> {
+class _TaskManagerBoardState extends State<TaskManagerBoard>
+    with ReloadOnRefresh {
   List<TaskManagerItem> _items = const [];
   Map<TaskManagerStage, List<ProjectTeamMember>> _columnTags = const {};
   final Map<TaskManagerStage, String> _removedHandlerIds = {};
@@ -86,6 +89,9 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
     super.initState();
     _load();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     try {
@@ -381,6 +387,13 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
     return handler.isNotEmpty && handler == me;
   }
 
+  /// Admins and the person handling the project can delete a board task.
+  bool get _canDelete {
+    if (widget.readOnly) return false;
+    return ProjectAccess(SessionScope.of(context))
+        .canDeleteTask(widget.project);
+  }
+
   Future<void> _edit(TaskManagerItem item) async {
     if (!_canEdit) return;
     final result = await showGeneralDialog<_NewTask>(
@@ -493,6 +506,93 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
     } on Object {
       if (!mounted) return;
       setState(() => _error = 'The task was not updated. Please try again.');
+    }
+  }
+
+  Future<void> _delete(TaskManagerItem item) async {
+    if (!_canDelete) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: AlphaColors.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: const BorderSide(color: AlphaColors.line),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Delete task?', style: AlphaType.display(28)),
+                const SizedBox(height: 10),
+                Text(
+                  '${item.title} will be removed from this board.',
+                  style: AlphaType.body(14, color: AlphaColors.mist),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: Text(
+                        'Cancel',
+                        style: AlphaType.body(14, color: AlphaColors.mist),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      child: Text(
+                        'Delete',
+                        style: AlphaType.body(
+                          14,
+                          weight: FontWeight.w700,
+                          color: AlphaColors.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (yes != true || !mounted) return;
+    try {
+      final me = _currentUser();
+      await TaskManagerDirectory.removeItem(
+        item,
+        history: TaskManagerHistory.forItem(
+          item,
+          action: 'deleted',
+          actorId: me.id,
+          actorName: me.name,
+          fromStage: item.columns.first,
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _items = [
+          for (final entry in _items)
+            if (!(item.id.isNotEmpty && entry.id == item.id) &&
+                !(item.id.isEmpty &&
+                    entry.id.isEmpty &&
+                    entry.title == item.title &&
+                    entry.createdAt == item.createdAt))
+              entry,
+        ];
+        _error = null;
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() => _error = 'The task was not deleted. Please try again.');
     }
   }
 
@@ -658,7 +758,7 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(_touch ? 12 : 16),
       decoration: BoxDecoration(
         color: AlphaColors.panel,
         borderRadius: BorderRadius.circular(22),
@@ -678,6 +778,8 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
               Expanded(
                 child: Text(
                   'Task board',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AlphaType.body(17, weight: FontWeight.w700),
                 ),
               ),
@@ -691,17 +793,19 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
                   color: AlphaColors.white,
                 ),
               ),
-              const SizedBox(width: 4),
-              Text(
-                '${_items.length} ${_items.length == 1 ? 'TASK' : 'TASKS'}',
-                style: AlphaType.mark(
-                  11,
-                  color: AlphaColors.mute,
-                  tracking: 1.2,
+              if (!_touch) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '${_items.length} ${_items.length == 1 ? 'TASK' : 'TASKS'}',
+                  style: AlphaType.mark(
+                    11,
+                    color: AlphaColors.mute,
+                    tracking: 1.2,
+                  ),
                 ),
-              ),
+              ],
               if (_canAdd) ...[
-                const SizedBox(width: 12),
+                SizedBox(width: _touch ? 4 : 12),
                 Material(
                   color: AlphaColors.white,
                   borderRadius: BorderRadius.circular(999),
@@ -709,8 +813,8 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
                     borderRadius: BorderRadius.circular(999),
                     onTap: () => _add(TaskManagerStage.clientServicing),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: _touch ? 10 : 14,
                         vertical: 8,
                       ),
                       child: Row(
@@ -721,15 +825,17 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
                             size: 16,
                             color: AlphaColors.black,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Add task',
-                            style: AlphaType.body(
-                              13,
-                              weight: FontWeight.w700,
-                              color: AlphaColors.black,
+                          if (!_touch) ...[
+                            const SizedBox(width: 4),
+                            Text(
+                              'Add task',
+                              style: AlphaType.body(
+                                13,
+                                weight: FontWeight.w700,
+                                color: AlphaColors.black,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -778,7 +884,14 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
                       final count = TaskManagerStage.values.length;
                       final available =
                           (constraints.maxWidth - 10 * (count - 1)) / count;
-                      final width = available < 220 ? 220.0 : available;
+                      final phoneWidth = constraints.maxWidth - 28;
+                      final width = _touch
+                          ? (phoneWidth < 240
+                                ? 240.0
+                                : phoneWidth > 340
+                                ? 340.0
+                                : phoneWidth)
+                          : (available < 220 ? 220.0 : available);
                       return ListView.separated(
                         scrollDirection: Axis.horizontal,
                         itemCount: count,
@@ -801,6 +914,7 @@ class _TaskManagerBoardState extends State<TaskManagerBoard> {
                               onAdd: () => _tagColumn(stage),
                               tagged: _columnTags[stage] ?? const [],
                               onEdit: _canEdit ? _edit : null,
+                              onDelete: _canDelete ? _delete : null,
                             ),
                           );
                         },
@@ -826,9 +940,11 @@ class _StageColumn extends StatelessWidget {
     required this.onAdd,
     required this.tagged,
     this.onEdit,
+    this.onDelete,
   });
 
   final void Function(TaskManagerItem item)? onEdit;
+  final void Function(TaskManagerItem item)? onDelete;
 
   final TaskManagerStage stage;
   final List<TaskManagerItem> items;
@@ -956,6 +1072,9 @@ class _StageColumn extends StatelessWidget {
                           final card = _ItemCard(
                             item: item,
                             onEdit: onEdit == null ? null : () => onEdit!(item),
+                            onDelete: onDelete == null
+                                ? null
+                                : () => onDelete!(item),
                           );
                           if (!canMove) return card;
                           final feedback = Material(
@@ -992,152 +1111,207 @@ class _StageColumn extends StatelessWidget {
 }
 
 class _ItemCard extends StatelessWidget {
-  const _ItemCard({required this.item, this.onEdit});
+  const _ItemCard({required this.item, this.onEdit, this.onDelete});
 
   final TaskManagerItem item;
   final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+
+  Future<void> _menu(BuildContext context, Offset position) async {
+    final onDelete = this.onDelete;
+    if (onDelete == null) return;
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      color: AlphaColors.panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AlphaColors.line),
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            'Delete',
+            style: AlphaType.body(
+              14,
+              weight: FontWeight.w700,
+              color: AlphaColors.warning,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (choice == 'delete') onDelete();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF151515),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AlphaColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  item.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AlphaType.body(14, weight: FontWeight.w700),
-                ),
-              ),
-              const SizedBox(width: 6),
-              if (onEdit != null)
-                IconButton(
-                  tooltip: 'Edit task',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 26,
-                    minHeight: 26,
-                  ),
-                  onPressed: onEdit,
-                  icon: const Icon(
-                    Icons.edit_outlined,
-                    size: 16,
-                    color: AlphaColors.white,
+    return GestureDetector(
+      onSecondaryTapDown: onDelete == null
+          ? null
+          : (details) => _menu(context, details.globalPosition),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF151515),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AlphaColors.line),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AlphaType.body(14, weight: FontWeight.w700),
                   ),
                 ),
-              const Icon(
-                Icons.drag_indicator,
-                size: 16,
-                color: AlphaColors.mute,
+                const SizedBox(width: 6),
+                if (onEdit != null)
+                  IconButton(
+                    tooltip: 'Edit task',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    onPressed: onEdit,
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 16,
+                      color: AlphaColors.white,
+                    ),
+                  ),
+                if (onDelete != null)
+                  IconButton(
+                    tooltip: 'Delete task',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    onPressed: onDelete,
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      size: 16,
+                      color: AlphaColors.warning,
+                    ),
+                  ),
+                const Icon(
+                  Icons.drag_indicator,
+                  size: 16,
+                  color: AlphaColors.mute,
+                ),
+              ],
+            ),
+            if (item.startDate != null && item.endDate != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                '${item.startDate!.day} ${monthShort(item.startDate!)} – '
+                '${item.endDate!.day} ${monthShort(item.endDate!)} ${item.endDate!.year}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AlphaType.body(12, color: AlphaColors.mute),
               ),
             ],
-          ),
-          if (item.startDate != null && item.endDate != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              '${item.startDate!.day} ${monthShort(item.startDate!)} – '
-              '${item.endDate!.day} ${monthShort(item.endDate!)} ${item.endDate!.year}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AlphaType.body(12, color: AlphaColors.mute),
-            ),
-          ],
-          if (item.departments.isNotEmpty || item.priority.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              children: [
-                for (final department in item.departments.take(1))
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AlphaColors.ink,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: AlphaColors.line),
-                    ),
-                    child: Text(
-                      taskManagerStageLabel(department),
-                      style: AlphaType.body(11, color: AlphaColors.mist),
-                    ),
-                  ),
-                if (item.priority.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: item.priority == 'High'
-                          ? AlphaColors.white
-                          : AlphaColors.ink,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: AlphaColors.line),
-                    ),
-                    child: Text(
-                      '${item.priority} priority',
-                      style: AlphaType.body(
-                        11,
-                        weight: FontWeight.w600,
-                        color: item.priority == 'High'
-                            ? AlphaColors.black
-                            : AlphaColors.mist,
+            if (item.departments.isNotEmpty || item.priority.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final department in item.departments.take(1))
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AlphaColors.ink,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AlphaColors.line),
+                      ),
+                      child: Text(
+                        taskManagerStageLabel(department),
+                        style: AlphaType.body(11, color: AlphaColors.mist),
                       ),
                     ),
-                  ),
-              ],
-            ),
-          ],
-          if (item.description.trim().isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              item.description.trim().replaceAll(RegExp(r'\s+'), ' '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AlphaType.body(12, color: AlphaColors.mute),
-            ),
-          ],
-          if (item.tagged.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              children: [
-                for (final person in item.tagged)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
+                  if (item.priority.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: item.priority == 'High'
+                            ? AlphaColors.white
+                            : AlphaColors.ink,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AlphaColors.line),
+                      ),
+                      child: Text(
+                        '${item.priority} priority',
+                        style: AlphaType.body(
+                          11,
+                          weight: FontWeight.w600,
+                          color: item.priority == 'High'
+                              ? AlphaColors.black
+                              : AlphaColors.mist,
+                        ),
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: AlphaColors.ink,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: AlphaColors.line),
+                ],
+              ),
+            ],
+            if (item.description.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                item.description.trim().replaceAll(RegExp(r'\s+'), ' '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AlphaType.body(12, color: AlphaColors.mute),
+              ),
+            ],
+            if (item.tagged.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final person in item.tagged)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AlphaColors.ink,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AlphaColors.line),
+                      ),
+                      child: Text(
+                        '@${person.name.trim().isEmpty ? person.id : person.name.trim()}',
+                        style: AlphaType.body(11, color: AlphaColors.mist),
+                      ),
                     ),
-                    child: Text(
-                      '@${person.name.trim().isEmpty ? person.id : person.name.trim()}',
-                      style: AlphaType.body(11, color: AlphaColors.mist),
-                    ),
-                  ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1207,6 +1381,7 @@ class _HistoryPanelState extends State<_HistoryPanel> {
             'to ${entry.toStage == null ? 'another column' : taskManagerStageLabel(entry.toStage!)}',
       'note' => '$actor added a note',
       'edited' => '$actor edited this task',
+      'deleted' => '$actor deleted this task',
       _ =>
         entry.toStage == null
             ? '$actor added this task'
@@ -1218,6 +1393,7 @@ class _HistoryPanelState extends State<_HistoryPanel> {
     'moved' => Icons.swap_horiz,
     'note' => Icons.sticky_note_2_outlined,
     'edited' => Icons.edit_outlined,
+    'deleted' => Icons.delete_outline,
     _ => Icons.add_task,
   };
 
@@ -1273,6 +1449,7 @@ class _HistoryPanelState extends State<_HistoryPanel> {
                 ('added', 'Added tasks'),
                 ('moved', 'Moved'),
                 ('note', 'Notes'),
+                ('deleted', 'Deleted'),
               ])
                 ChoiceChip(
                   label: Text(option.$2),
@@ -1449,6 +1626,20 @@ class _AddItemDialog extends StatefulWidget {
   State<_AddItemDialog> createState() => _AddItemDialogState();
 }
 
+/// From and To start on today when today is inside the project task range.
+DateTime taskFormDefaultDay({
+  required DateTime today,
+  required DateTime rangeStart,
+  required DateTime rangeEnd,
+}) {
+  final day = dateOnly(today);
+  final start = dateOnly(rangeStart);
+  final end = dateOnly(rangeEnd).isBefore(start) ? start : dateOnly(rangeEnd);
+  if (day.isBefore(start)) return start;
+  if (day.isAfter(end)) return end;
+  return day;
+}
+
 class _AddItemDialogState extends State<_AddItemDialog> {
   final _task = TextEditingController();
   late final DateTime _rangeStart = dateOnly(widget.task.startDate);
@@ -1456,8 +1647,12 @@ class _AddItemDialogState extends State<_AddItemDialog> {
       dateOnly(widget.task.endDate).isBefore(dateOnly(widget.task.startDate))
       ? dateOnly(widget.task.startDate)
       : dateOnly(widget.task.endDate);
-  late DateTime _from = _rangeStart;
-  late DateTime _to = _rangeEnd;
+  late DateTime _from = taskFormDefaultDay(
+    today: DateTime.now(),
+    rangeStart: _rangeStart,
+    rangeEnd: _rangeEnd,
+  );
+  late DateTime _to = _from;
   TaskManagerStage? _department;
   String? _priority;
   String? _assigneeId;

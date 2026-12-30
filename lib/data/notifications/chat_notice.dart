@@ -1,8 +1,7 @@
 /// Decides which devices should get a push.
 ///
-/// A chat message is skipped only when that same conversation is open in the
-/// Windows or macOS app. Phones do not offer chat, so a phone session never
-/// counts as that conversation being open.
+/// A chat message is skipped when that same conversation is open on the
+/// phone or in the Windows or macOS app.
 /// `notify_messages` turns off chat pushes on the phone. Software still
 /// receives chat pushes unless that conversation is open.
 class ChatNotice {
@@ -14,7 +13,6 @@ class ChatNotice {
     if (room.isEmpty) return false;
     return sessions.any(
       (session) =>
-          session['platform'] == 'software' &&
           session['open'] == true &&
           session['open_room']?.toString() == room,
     );

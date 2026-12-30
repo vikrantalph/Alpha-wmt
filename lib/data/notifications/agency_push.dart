@@ -8,9 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/studio_api.dart';
 import '../firestore/user_directory.dart';
 import '../local/session_store.dart';
+import 'local_alert.dart';
 import 'notify_prefs.dart';
+import 'push_link.dart';
 import 'studio_alerts.dart';
-import 'task_chat_link.dart';
 
 const _channelId = 'agency_messages';
 const _icon = 'ic_stat_punch';
@@ -71,25 +72,19 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 class AgencyPush {
   static Future<void> start() async {
     await _prepare();
-    // macOS asks the running app before it shows a banner. The Mac app
-    // presents that banner itself. Phones keep the system banner off in
-    // the foreground, because the phone posts its own local alert.
-    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    // Keep the system banner off while the app is open. The running app
+    // posts its own local alert, and a second system banner would repeat it.
     await FirebaseMessaging.instance
         .setForegroundNotificationPresentationOptions(
-          alert: mac,
+          alert: false,
           badge: true,
-          sound: mac,
+          sound: false,
         );
     FirebaseMessaging.onMessage.listen((message) {
-      final kind =
-          message.data['kind']?.toString() ??
-          message.data['type']?.toString() ??
-          '';
-      // Phones have no chat listener, so a foreground chat, admin, or punch
-      // push is shown here. Software keeps the local listeners and only shows
-      // the push when that local path is not running yet.
-      if (_desktop && _localAlertCovers(kind)) return;
+      final kind = pushFields(message.data).kind;
+      // A running chat, admin, or punch listener already posts the alert.
+      // Showing the push as well would repeat the same banner.
+      if (StudioAlerts.covers(kind)) return;
       show(message);
     });
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
@@ -171,7 +166,10 @@ class AgencyPush {
     }
   }
 
-  /// Waits for the Apple push token when needed, then saves it.
+  /// Waits for the push token when needed, then saves it.
+  ///
+  /// Called after a fresh login and again when a saved login opens the app
+  /// without the sign-in screen.
   static Future<void> publishWhenReady() async {
     if (_apple) {
       await _publishWhenReady();
@@ -194,22 +192,22 @@ class AgencyPush {
         token: fcm,
         software: software,
       );
-      // The studio API keeps the phone token. A desktop token stays in
-      // the user collection under fcm_token_software.
-      if (software) return;
-      final prefs = await SharedPreferences.getInstance();
-      final stamp = '${account.employeeId}|$fcm';
-      if (prefs.getString(_sentKey) == stamp) return;
+      // Upload on every open, including a restored login. The same token is
+      // written again so the studio record stays current.
       final sent = await _api.refreshFcm(
         token: account.token,
         employeeId: account.employeeId,
         fcmToken: fcm,
+        software: software,
       );
       if (!sent) {
         debugPrint('FCM token was not accepted.');
         return;
       }
-      await prefs.setString(_sentKey, stamp);
+      if (!software) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_sentKey, '${account.employeeId}|$fcm');
+      }
     } on Object catch (error, stack) {
       debugPrint('FCM token was not sent: $error\n$stack');
     }
@@ -220,6 +218,23 @@ class AgencyPush {
     await prefs.remove(_sentKey);
   }
 
+  /// Drops this device token from [employeeId], so the next person who
+  /// signs in on the same Mac or phone does not receive their alerts.
+  static Future<void> releaseDevice(String employeeId) async {
+    final id = employeeId.trim();
+    if (id.isEmpty) return;
+    final fcm = await _deviceToken();
+    if (fcm == null || fcm.isEmpty) return;
+    final software =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows;
+    await UserDirectory.clearFcmToken(
+      employeeId: id,
+      token: fcm,
+      software: software,
+    );
+  }
+
   static Future<void> showText({
     required String title,
     required String body,
@@ -227,6 +242,7 @@ class AgencyPush {
     String link = '',
   }) async {
     if (body.isEmpty) return;
+    if (!showLocalDesktopAlert()) return;
     if (!await NotifyPrefs.allows(kind: kind)) return;
     await _prepare();
     final raw = '$title|$body';
@@ -235,7 +251,10 @@ class AgencyPush {
       title: title,
       body: body,
       notificationDetails: _messageDetails,
-      payload: link.isEmpty ? null : link,
+      payload: () {
+        final value = pushPayload(kind: kind, link: link, roomId: link);
+        return value.isEmpty ? null : value;
+      }(),
     );
   }
 
@@ -251,27 +270,28 @@ class AgencyPush {
         : title;
     final text = body ?? '';
     if (text.isEmpty && title == null) return;
-    final kind =
-        message.data['kind']?.toString() ??
-        message.data['type']?.toString() ??
-        '';
-    final link = message.data['room_id']?.toString() ?? '';
+    final fields = pushFields(message.data);
+    final kind = fields.kind;
+    final link = fields.roomId;
     if (!await NotifyPrefs.allows(kind: kind)) return;
     await _prepare();
     final raw = message.messageId ?? '${message.hashCode}';
+    final payload = pushPayload(kind: kind, roomId: link, link: link);
     await _notifications.show(
       id: (raw.hashCode & 0x7fffffff) % 100000 + 1000,
       title: heading,
       body: text.isEmpty ? null : text,
       notificationDetails: _messageDetails,
-      payload: TaskChatLink.matches(link) ? link : null,
+      payload: payload.isEmpty ? null : payload,
     );
   }
 }
 
 void _followPush(RemoteMessage message) {
-  TaskChatLink.onPushTap(
-    link: message.data['room_id']?.toString(),
+  final fields = pushFields(message.data);
+  PushLink.fromRemote(
+    kind: fields.kind,
+    roomId: fields.roomId,
     title:
         message.notification?.title ??
         message.data['title']?.toString() ??
@@ -283,19 +303,6 @@ void _followPush(RemoteMessage message) {
 bool get _apple =>
     defaultTargetPlatform == TargetPlatform.iOS ||
     defaultTargetPlatform == TargetPlatform.macOS;
-
-bool get _desktop =>
-    defaultTargetPlatform == TargetPlatform.macOS ||
-    defaultTargetPlatform == TargetPlatform.windows;
-
-bool _localAlertCovers(String kind) {
-  final value = kind.trim().toLowerCase();
-  if (value == 'chat') return StudioAlerts.chatReady;
-  if (value == 'admin_alert' || value == 'punch') {
-    return StudioAlerts.adminWatching;
-  }
-  return false;
-}
 
 bool _pushUnavailable(Object error) {
   final text = error.toString().toLowerCase();
@@ -397,6 +404,7 @@ Future<String?> _deviceToken() async {
 }
 
 Future<void> _publishWhenReady() async {
+  if (await _store.readLogin() == null) return;
   for (var attempt = 0; attempt < 20; attempt++) {
     final token = await _deviceToken();
     if (token != null && token.isNotEmpty) {
@@ -434,7 +442,7 @@ Future<void> _prepare() async {
   );
   await _notifications.initialize(
     settings: settings,
-    onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
+    onDidReceiveNotificationResponse: PushLink.onLocalTap,
   );
   await _notifications
       .resolvePlatformSpecificImplementation<
@@ -448,5 +456,10 @@ Future<void> _prepare() async {
           importance: Importance.high,
         ),
       );
+  final launch = await _notifications.getNotificationAppLaunchDetails();
+  final response = launch?.notificationResponse;
+  if (launch?.didNotificationLaunchApp == true && response != null) {
+    PushLink.onLocalTap(response);
+  }
   _prepared = true;
 }

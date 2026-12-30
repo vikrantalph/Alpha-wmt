@@ -118,7 +118,11 @@ void main() {
 
   testWidgets('mentioning someone notifies only that person', (tester) async {
     await pump(tester);
+    expect(find.text('Website'), findsOneWidget);
+    expect(find.text('Chats'), findsOneWidget);
     expect(find.text('Note on Homepage'), findsOneWidget);
+    expect(find.text('Ravi Shah'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'Hi @');
     await tester.pump();
@@ -133,7 +137,7 @@ void main() {
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.controller!.text, 'Hi @Ravi Shah ');
 
-    await tester.tap(find.text('SEND'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(store.sent.single.note.text, 'Hi @Ravi Shah');
     expect(notified.single.mentions.map((person) => person.id), ['B2']);
@@ -156,7 +160,7 @@ void main() {
   testWidgets('a plain message notifies nobody', (tester) async {
     await pump(tester);
     await tester.enterText(find.byType(TextField), 'Hello all');
-    await tester.tap(find.text('SEND'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(store.sent, hasLength(1));
     expect(notified, isEmpty);

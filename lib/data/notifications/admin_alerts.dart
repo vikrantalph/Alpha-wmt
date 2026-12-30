@@ -10,12 +10,15 @@ import '../../ui/core/format.dart';
 import '../api/studio_api.dart';
 import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
+import 'local_alert.dart';
 import 'studio_alerts.dart';
 
 class AdminAlerts {
   static const _seenKey = 'admin_alert_seen';
   static final _alerts = FirebaseFirestore.instance.collection('admin_alert');
   static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _watch;
+  static String _employee = '';
+  static var _primed = false;
 
   static bool get watching => _watch != null;
 
@@ -46,8 +49,11 @@ class AdminAlerts {
 
   /// Shows new alerts on this phone when the signed-in person is an admin.
   static Future<void> watch(String employeeId) async {
+    final id = employeeId.trim();
+    if (_watch != null && _employee == id.toUpperCase()) return;
     await stop();
-    if (!AppConst.isAdmin(employeeId)) return;
+    if (!AppConst.isAdmin(id)) return;
+    _employee = id.toUpperCase();
     final prefs = await SharedPreferences.getInstance();
     var seen = prefs.getString(_seenKey) ?? '';
     if (seen.isEmpty) {
@@ -56,12 +62,27 @@ class AdminAlerts {
           .toIso8601String();
       await prefs.setString(_seenKey, seen);
     }
+    _primed = false;
     _watch = _alerts
         .orderBy('sent_at')
         .limitToLast(20)
         .snapshots()
         .listen(
           (snap) async {
+            if (!announceLiveAlert(caughtUp: _primed)) {
+              for (final change in snap.docChanges) {
+                if (change.type == DocumentChangeType.removed) continue;
+                final data = change.doc.data();
+                if (data == null) continue;
+                final sentAt = data['sent_at']?.toString() ?? '';
+                if (sentAt.isEmpty || sentAt.compareTo(seen) <= 0) continue;
+                seen = sentAt;
+              }
+              await prefs.setString(_seenKey, seen);
+              _primed = true;
+              StudioAlerts.adminWatching = true;
+              return;
+            }
             for (final change in snap.docChanges) {
               if (change.type == DocumentChangeType.removed) continue;
               final data = change.doc.data();
@@ -72,7 +93,7 @@ class AdminAlerts {
                   data['from_employee_id']?.toString().toUpperCase() ?? '';
               seen = sentAt;
               await prefs.setString(_seenKey, seen);
-              if (from == employeeId.toUpperCase()) continue;
+              if (from == id.toUpperCase()) continue;
               final title = data['title']?.toString().trim() ?? '';
               final body = data['body']?.toString().trim() ?? '';
               if (body.isEmpty) continue;
@@ -90,6 +111,9 @@ class AdminAlerts {
               await AgencyPush.showText(
                 title: title.isEmpty ? 'The Alpha Agency' : title,
                 body: body,
+                kind: title.toLowerCase().contains('punch')
+                    ? 'punch'
+                    : 'admin_alert',
               );
             }
           },
@@ -97,12 +121,13 @@ class AdminAlerts {
             debugPrint('Admin alerts were not read: $error\n$stack');
           },
         );
-    StudioAlerts.adminWatching = true;
   }
 
   static Future<void> stop() async {
     await _watch?.cancel();
     _watch = null;
+    _employee = '';
+    _primed = false;
     StudioAlerts.adminWatching = false;
   }
 

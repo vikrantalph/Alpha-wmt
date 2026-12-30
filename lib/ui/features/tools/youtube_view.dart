@@ -5,6 +5,7 @@ import '../../../data/youtube/youtube_controller.dart';
 import '../../../domain/models/music.dart';
 import '../../../domain/models/youtube.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import 'tools_widgets.dart';
 import 'youtube_player.dart';
 
@@ -26,11 +27,17 @@ class YoutubeView extends StatefulWidget {
   State<YoutubeView> createState() => _YoutubeViewState();
 }
 
-class _YoutubeViewState extends State<YoutubeView> {
+class _YoutubeViewState extends State<YoutubeView> with ReloadOnRefresh {
   final _search = TextEditingController();
   bool _busy = false;
 
   YoutubeController get videos => widget.videos;
+
+  @override
+  Future<void> reloadView() async {
+    videos.start();
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {

@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../../data/chat/chat_directory.dart';
 import '../../../data/music/music_controller.dart';
 import '../../../data/notifications/device_activity.dart';
+import '../../../data/notifications/push_link.dart';
 import '../../../data/notifications/task_chat_link.dart';
 import '../../../data/notifications/task_notifications.dart';
+import '../../../domain/models/chat.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
@@ -24,6 +26,7 @@ import '../admin/admin_tasks_view.dart';
 import '../admin/admin_week_view.dart';
 import '../chat/chat_view.dart';
 import '../home/home_view.dart';
+import '../leaves/leaves_view.dart';
 import '../profile/profile_view.dart';
 import '../rating/rating_view.dart';
 import '../tasks/tasks_view.dart';
@@ -31,7 +34,7 @@ import '../time/week_view.dart';
 import '../tools/music_bar.dart';
 import '../tools/tools_view.dart';
 
-// The month calendar stays off. Floor, tasks, the week, profile, and desktop chat are live.
+// The month calendar stays off. Floor, tasks, chat, the week, and profile are live.
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key, required this.onSignOut});
@@ -45,12 +48,15 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _dialogOpen = false;
   ChatDirectory? _listening;
+  String? _wantRoom;
+  String _wantTitle = '';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     TaskChatLink.pending.addListener(_openTaskChat);
+    PushLink.pending.addListener(_openPush);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final session = SessionScope.of(context);
@@ -58,6 +64,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       final me = session.account?.employeeId ?? '';
       TaskChatLink.start((body) => TaskNotifications.linkFor(me, body));
       _openTaskChat();
+      _openPush();
     });
   }
 
@@ -72,8 +79,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     TaskChatLink.pending.removeListener(_openTaskChat);
+    PushLink.pending.removeListener(_openPush);
     TaskChatLink.stop();
-    _listening?.removeListener(_syncOpenChat);
+    _listening?.removeListener(_onChatChanged);
     super.dispose();
   }
 
@@ -85,6 +93,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final session = SessionScope.of(context);
     session.settlePlannedTasks();
     session.refreshActivityUnread();
+    _openPush();
   }
 
   ChatDirectory? get _chat =>
@@ -94,17 +103,22 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _alignChat(SessionController session) {
     final current = session.chat;
     if (_listening == current) {
-      _syncOpenChat();
+      _onChatChanged();
       return;
     }
-    _listening?.removeListener(_syncOpenChat);
+    _listening?.removeListener(_onChatChanged);
     _listening = current;
-    current?.addListener(_syncOpenChat);
-    if (!_desktop || current == null) {
+    current?.addListener(_onChatChanged);
+    if (current == null) {
       DeviceActivity.setOpenChat(null, visible: false);
       return;
     }
+    _onChatChanged();
+  }
+
+  void _onChatChanged() {
     _syncOpenChat();
+    _openWantedRoom();
   }
 
   void _syncOpenChat() {
@@ -114,20 +128,92 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     DeviceActivity.setOpenChat(chat?.openId, visible: visible);
   }
 
+  void _openWantedRoom() {
+    if (!mounted) return;
+    final chat = _chat;
+    if (chat == null) return;
+    final id = _wantRoom?.trim() ?? '';
+    if (id.isEmpty && _wantTitle.trim().isEmpty) return;
+    final room =
+        (id.isEmpty ? null : chat.roomById(id)) ??
+        (id.isNotEmpty && id == notesRoomId(chat.me) ? chat.notesRoom : null) ??
+        (chat.ready ? _roomTitled(_wantTitle) : null);
+    if (room == null) return;
+    _wantRoom = null;
+    _wantTitle = '';
+    if (SessionScope.of(context).tab != StudioTab.chat) {
+      SessionScope.of(context).openChatRoom(room.id);
+    }
+    chat.openRoom(room);
+  }
+
+  ChatRoom? _roomTitled(String title) {
+    final chat = _chat;
+    final plain = title.trim();
+    if (chat == null || plain.isEmpty) return null;
+    final heading = plain.endsWith(' · thread')
+        ? plain.substring(0, plain.length - ' · thread'.length).trim()
+        : plain;
+    for (final room in [...chat.channels, ...chat.directs]) {
+      if (room.title == heading || room.name == heading) return room;
+    }
+    return null;
+  }
+
+  void _openPush() {
+    final notice = PushLink.pending.value;
+    if (notice == null || !mounted) return;
+    PushLink.pending.value = null;
+    _followNotice(notice);
+  }
+
+  Future<void> _followNotice(PushNotice notice) async {
+    if (!mounted) return;
+    final session = SessionScope.of(context);
+    var target = notice.target;
+    if (target == PushTarget.activity &&
+        notice.kind.trim().isEmpty &&
+        notice.roomId.trim().isEmpty &&
+        _roomTitled(notice.title) != null) {
+      target = PushTarget.chat;
+    }
+    switch (target) {
+      case PushTarget.chat:
+        final room = notice.roomId.trim();
+        _wantTitle = notice.title;
+        if (room.isEmpty) {
+          _wantRoom = '';
+          session.selectTab(StudioTab.chat);
+          _openWantedRoom();
+          return;
+        }
+        _wantRoom = room;
+        session.openChatRoom(room);
+        _openWantedRoom();
+      case PushTarget.floor:
+        session.selectTab(StudioTab.floor);
+      case PushTarget.tasks:
+        session.selectTab(StudioTab.tasks);
+      case PushTarget.leave:
+        await openLeaves(context);
+      case PushTarget.taskChat:
+        if (TaskChatLink.supported) {
+          TaskChatLink.open(notice.link);
+          return;
+        }
+        session.selectTab(StudioTab.tasks);
+      case PushTarget.activity:
+        session.selectTab(StudioTab.activity);
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _alignChat(SessionScope.of(context));
     final roomId = SessionScope.of(context).takeChatRoom();
-    final chat = _chat;
-    if (roomId != null && chat != null) {
-      for (final room in [...chat.channels, ...chat.directs]) {
-        if (room.id == roomId) {
-          chat.openRoom(room);
-          break;
-        }
-      }
-    }
+    if (roomId != null && roomId.isNotEmpty) _wantRoom = roomId;
+    _openWantedRoom();
     final notice = SessionScope.of(context).pendingMissed;
     if (notice == null || _dialogOpen) return;
     _dialogOpen = true;
@@ -222,7 +308,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final session = SessionScope.of(context);
-    _syncOpenChat();
+    _onChatChanged();
     final items = _items(session, desktop: _desktop);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -621,92 +707,119 @@ class _Bar extends StatelessWidget {
             children: [
               for (final item in items)
                 Expanded(
-                  child: GestureDetector(
-                    onTap: () => session.selectTab(item.tab),
-                    behavior: HitTestBehavior.opaque,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AnimatedContainer(
-                          duration: AlphaMotion.press,
-                          width: 46,
-                          height: 30,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: session.tab == item.tab
-                                ? AlphaColors.white
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(999),
+                  child: item.tab == StudioTab.chat && session.chat != null
+                      ? ListenableBuilder(
+                          listenable: session.chat!,
+                          builder: (context, _) => _BarItem(
+                            item: item,
+                            selected: session.tab == item.tab,
+                            count: session.chat!.unreadCount,
+                            onTap: () => session.selectTab(item.tab),
                           ),
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.center,
-                            children: [
-                              Icon(
-                                item.icon,
-                                size: 18,
-                                color: session.tab == item.tab
-                                    ? AlphaColors.black
-                                    : AlphaColors.mist,
-                              ),
-                              if (item.tab == StudioTab.activity &&
-                                  session.activityUnread > 0)
-                                Positioned(
-                                  top: -4,
-                                  right: -2,
-                                  child: Container(
-                                    constraints: const BoxConstraints(
-                                      minWidth: 18,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: session.tab == item.tab
-                                          ? AlphaColors.black
-                                          : AlphaColors.white,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: AlphaColors.black,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      session.activityUnread > 99
-                                          ? '99+'
-                                          : '${session.activityUnread}',
-                                      textAlign: TextAlign.center,
-                                      style: AlphaType.body(
-                                        10,
-                                        color: session.tab == item.tab
-                                            ? AlphaColors.white
-                                            : AlphaColors.black,
-                                        weight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
+                        )
+                      : _BarItem(
+                          item: item,
+                          selected: session.tab == item.tab,
+                          count: item.tab == StudioTab.activity
+                              ? session.activityUnread
+                              : 0,
+                          onTap: () => session.selectTab(item.tab),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          item.label,
-                          style: AlphaType.body(
-                            11,
-                            color: session.tab == item.tab
-                                ? AlphaColors.white
-                                : AlphaColors.mute,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarItem extends StatelessWidget {
+  const _BarItem({
+    required this.item,
+    required this.selected,
+    required this.count,
+    required this.onTap,
+  });
+
+  final _Destination item;
+  final bool selected;
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: AlphaMotion.press,
+            width: 46,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? AlphaColors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                Icon(
+                  item.icon,
+                  size: 18,
+                  color: selected ? AlphaColors.black : AlphaColors.mist,
+                ),
+                if (count > 0)
+                  Positioned(
+                    top: -4,
+                    right: -2,
+                    child: _PhoneCount(count: count, selected: selected),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            item.label,
+            style: AlphaType.body(
+              11,
+              color: selected ? AlphaColors.white : AlphaColors.mute,
+              weight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhoneCount extends StatelessWidget {
+  const _PhoneCount({required this.count, required this.selected});
+
+  final int count;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: selected ? AlphaColors.black : AlphaColors.white,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AlphaColors.black, width: 1.5),
+      ),
+      child: Text(
+        count > 99 ? '99+' : '$count',
+        textAlign: TextAlign.center,
+        style: AlphaType.body(
+          10,
+          color: selected ? AlphaColors.white : AlphaColors.black,
+          weight: FontWeight.w800,
         ),
       ),
     );
@@ -741,12 +854,10 @@ List<_Destination> _items(SessionController session, {required bool desktop}) {
     for (final item in base)
       if (desktop || item.tab != StudioTab.ai) item,
   ];
-  if (desktop) {
-    items.insert(
-      2,
-      const _Destination(StudioTab.chat, 'Chat', Icons.chat_bubble_outline),
-    );
-  }
+  items.insert(
+    2,
+    const _Destination(StudioTab.chat, 'Chat', Icons.chat_bubble_outline),
+  );
   if (desktop && session.canOpenProjects) {
     final tasks = items.indexWhere((item) => item.tab == StudioTab.tasks);
     items.insert(

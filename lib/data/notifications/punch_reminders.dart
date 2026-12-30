@@ -6,7 +6,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../app_const.dart';
 import 'notify_prefs.dart';
-import 'task_chat_link.dart';
+import 'push_link.dart';
 
 class PunchReminders {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -126,7 +126,7 @@ class PunchReminders {
       );
       await _plugin.initialize(
         settings: settings,
-        onDidReceiveNotificationResponse: TaskChatLink.onLocalTap,
+        onDidReceiveNotificationResponse: PushLink.onLocalTap,
       );
       return true;
     } on Object catch (error, stack) {

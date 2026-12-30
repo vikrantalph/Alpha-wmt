@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../data/firestore/project_directory.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 
 /// Lists a project's related files and lets the user add more.
 class RelatedFilesPanel extends StatefulWidget {
@@ -24,7 +25,8 @@ class RelatedFilesPanel extends StatefulWidget {
   State<RelatedFilesPanel> createState() => _RelatedFilesPanelState();
 }
 
-class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
+class _RelatedFilesPanelState extends State<RelatedFilesPanel>
+    with ReloadOnRefresh {
   late ProjectRecord _project = widget.project;
   final List<_PendingFile> _pending = [];
   final Map<String, double> _progress = {};
@@ -36,6 +38,9 @@ class _RelatedFilesPanelState extends State<RelatedFilesPanel> {
     super.initState();
     _refresh();
   }
+
+  @override
+  Future<void> reloadView() => _refresh();
 
   /// Picks up files other people added since the project was opened.
   Future<void> _refresh() async {

@@ -106,6 +106,7 @@ class PeopleDialog extends StatefulWidget {
     this.exclude = const {},
     this.includeBlocked = false,
     this.showClose = false,
+    this.includeNotes = false,
   });
 
   final List<OfficePerson> people;
@@ -117,6 +118,9 @@ class PeopleDialog extends StatefulWidget {
   final bool includeBlocked;
   final bool showClose;
 
+  /// Offer the signed-in person's own notes chat.
+  final bool includeNotes;
+
   @override
   State<PeopleDialog> createState() => _PeopleDialogState();
 }
@@ -127,7 +131,20 @@ class _PeopleDialogState extends State<PeopleDialog> {
   @override
   Widget build(BuildContext context) {
     final query = _query.trim().toLowerCase();
+    final notes = OfficePerson(
+      employeeId: widget.me,
+      name: notesTitle,
+      blocked: false,
+      deviceLocked: false,
+    );
+    final showNotes =
+        widget.includeNotes &&
+        (query.isEmpty ||
+            notesTitle.toLowerCase().contains(query) ||
+            'you'.contains(query) ||
+            'notes'.contains(query));
     final shown = [
+      if (showNotes) notes,
       for (final person in widget.people)
         if (person.employeeId.trim().toUpperCase() != widget.me &&
             (widget.includeBlocked || !person.blocked) &&
@@ -194,11 +211,18 @@ class _PeopleDialogState extends State<PeopleDialog> {
                         itemCount: shown.length,
                         itemBuilder: (context, index) {
                           final person = shown[index];
-                          final detail = [
-                            person.employeeId,
-                            if (person.department.isNotEmpty) person.department,
-                            if (person.blocked) 'Blocked',
-                          ].join(' · ');
+                          final notesRow =
+                              widget.includeNotes &&
+                              person.employeeId.trim().toUpperCase() ==
+                                  widget.me;
+                          final detail = notesRow
+                              ? 'Only you'
+                              : [
+                                  person.employeeId,
+                                  if (person.department.isNotEmpty)
+                                    person.department,
+                                  if (person.blocked) 'Blocked',
+                                ].join(' · ');
                           return ListTile(
                             title: Text(person.name, style: AlphaType.body(15)),
                             subtitle: Text(

@@ -10,6 +10,7 @@ import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/task_directory.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../session/session_controller.dart';
@@ -104,8 +105,10 @@ Future<bool> showAssignTaskSheet(
   return added == true;
 }
 
-class _AdminTasksViewState extends State<AdminTasksView> {
+class _AdminTasksViewState extends State<AdminTasksView> with ReloadOnRefresh {
   final _dailyTasks = GlobalKey<ProjectDailyTasksState>();
+  final _search = TextEditingController();
+  DateTime _day = dateOnly(DateTime.now());
   List<OfficePerson> _people = const [];
   List<OfficeTask> _tasks = const [];
   _TaskFilter _filter = _TaskFilter.all;
@@ -125,6 +128,20 @@ class _AdminTasksViewState extends State<AdminTasksView> {
       if (!mounted) return;
       SessionScope.of(context).checkMockLocation();
     });
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Future<void> reloadView() async {
+    await Future.wait([
+      _load(),
+      _dailyTasks.currentState?.reload() ?? Future<void>.value(),
+    ]);
   }
 
   Future<void> _load() async {
@@ -709,7 +726,6 @@ class _AdminTasksViewState extends State<AdminTasksView> {
       );
     }
     final ids = _ids;
-    final now = DateTime.now();
     return Stack(
       children: [
         Column(
@@ -726,7 +742,7 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                       children: [
                         Text(
                           '${widget.departments == null ? 'STUDIO' : 'TEAM'}'
-                          '  ·  ${weekdayShort(now)} ${now.day} ${monthShort(now)}',
+                          '  ·  ${weekdayShort(_day)} ${_day.day} ${monthShort(_day)}',
                           style: AlphaType.mark(
                             11,
                             color: AlphaColors.mist,
@@ -738,6 +754,10 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                       ],
                     ),
                   ),
+                  TaskDaySwitcher(
+                    day: _day,
+                    onChanged: (day) => setState(() => _day = dateOnly(day)),
+                  ),
                   IconButton(
                     tooltip: 'Copy tasks',
                     onPressed: () => _dailyTasks.currentState?.copyVisible(),
@@ -746,7 +766,54 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: TextField(
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                style: AlphaType.body(15),
+                cursorColor: AlphaColors.white,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search by person or project',
+                  hintStyle: AlphaType.body(14, color: AlphaColors.mute),
+                  prefixIcon: const Icon(
+                    Icons.search,
+                    size: 20,
+                    color: AlphaColors.mute,
+                  ),
+                  suffixIcon: _search.text.trim().isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () => setState(_search.clear),
+                          icon: const Icon(
+                            Icons.close,
+                            size: 18,
+                            color: AlphaColors.mute,
+                          ),
+                        ),
+                  filled: true,
+                  fillColor: const Color(0xFF111111),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 16,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(color: AlphaColors.line),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(color: AlphaColors.line),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(color: AlphaColors.white),
+                  ),
+                ),
+              ),
+            ),
             Expanded(
               child: RefreshIndicator(
                 color: AlphaColors.black,
@@ -755,7 +822,13 @@ class _AdminTasksViewState extends State<AdminTasksView> {
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 120),
-                  children: [ProjectDailyTasks(key: _dailyTasks)],
+                  children: [
+                    ProjectDailyTasks(
+                      key: _dailyTasks,
+                      query: _search.text,
+                      day: _day,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -862,10 +935,10 @@ class _FilterMenuState extends State<_FilterMenu> {
             children: [
               _Back(onTap: _goBack),
               const SizedBox(height: 12),
-              Text(
+              AlphaDisplayText(
                 _resultTitle(),
+                size: 40,
                 textAlign: TextAlign.left,
-                style: AlphaType.display(40),
               ),
             ],
           ),
@@ -913,10 +986,10 @@ class _FilterMenuState extends State<_FilterMenu> {
             children: [
               _Back(onTap: _goBack),
               const SizedBox(height: 12),
-              Text(
+              AlphaDisplayText(
                 _resultTitle(),
+                size: 40,
                 textAlign: TextAlign.left,
-                style: AlphaType.display(40),
               ),
               const SizedBox(height: 18),
               Row(
@@ -1824,7 +1897,7 @@ class _TaskDetail extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Text(item.title, style: AlphaType.display(34)),
+                AlphaDisplayText(item.title, size: 34),
                 if (reason.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Container(
@@ -2554,7 +2627,7 @@ class _AssignTaskState extends State<_AssignTask> {
             style: AlphaType.mark(11, color: AlphaColors.mist, tracking: 2),
           ),
           const SizedBox(height: 4),
-          Text(_headline(person), style: AlphaType.display(40)),
+          AlphaDisplayText(_headline(person), size: 40),
           const SizedBox(height: 18),
           switch (_step) {
             0 => _who(),

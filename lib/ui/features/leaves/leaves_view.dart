@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../data/firestore/activity_log.dart';
 import '../../../data/firestore/leave_directory.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/motion.dart';
@@ -60,7 +61,7 @@ class LeavesView extends StatefulWidget {
   State<LeavesView> createState() => _LeavesViewState();
 }
 
-class _LeavesViewState extends State<LeavesView> {
+class _LeavesViewState extends State<LeavesView> with ReloadOnRefresh {
   List<LeaveRequest> _items = const [];
   LeaveBalance? _myBalance;
   Map<String, LeaveBalance> _balances = const {};
@@ -84,6 +85,9 @@ class _LeavesViewState extends State<LeavesView> {
         ? account.employeeId
         : account.name.trim();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final session = SessionScope.of(context);

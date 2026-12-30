@@ -49,7 +49,9 @@ ProjectDailyBucket projectDailyBucket({
 }
 
 bool _sameDay(DateTime left, DateTime right) =>
-    left.year == right.year && left.month == right.month && left.day == right.day;
+    left.year == right.year &&
+    left.month == right.month &&
+    left.day == right.day;
 
 bool _historyBelongsToItem(TaskManagerHistory entry, TaskManagerItem item) {
   if (entry.projectTaskId.isNotEmpty && item.projectTaskId.isNotEmpty) {
@@ -59,7 +61,8 @@ bool _historyBelongsToItem(TaskManagerHistory entry, TaskManagerItem item) {
       entry.project.trim().toLowerCase() != item.project.trim().toLowerCase()) {
     return false;
   }
-  return entry.taskTitle.trim().toLowerCase() == item.title.trim().toLowerCase();
+  return entry.taskTitle.trim().toLowerCase() ==
+      item.title.trim().toLowerCase();
 }
 
 /// When this task last moved to Delivered, if that move was recorded.
@@ -72,7 +75,8 @@ DateTime? taskDeliveredAt(
     if (entry.action != 'moved' || entry.toStage != TaskManagerStage.delivery) {
       continue;
     }
-    if (!_historyBelongsToItem(entry, item) || entry.createdAt == null) continue;
+    if (!_historyBelongsToItem(entry, item) || entry.createdAt == null)
+      continue;
     if (latest == null || entry.createdAt!.isAfter(latest)) {
       latest = entry.createdAt;
     }
@@ -315,8 +319,8 @@ class TaskManagerItem {
     'stage': stage.name,
     'created_at': (createdAt ?? DateTime.now()).toIso8601String(),
     'tagged': [for (final person in tagged) person.toMap()],
-    if (startDate != null) 'start_date': startDate!.toIso8601String(),
-    if (endDate != null) 'end_date': endDate!.toIso8601String(),
+    if (startDate != null) 'start_date': storedDateStamp(startDate!),
+    if (endDate != null) 'end_date': storedDateStamp(endDate!),
     'departments': [for (final department in departments) department.name],
     if (priority.isNotEmpty) 'priority': priority,
     if (createdById.isNotEmpty) 'created_by_id': createdById,
@@ -346,8 +350,8 @@ class TaskManagerItem {
           for (final person in raw['tagged'] as List)
             ?ProjectTeamMember.fromMap(person),
       ],
-      startDate: DateTime.tryParse('${raw['start_date']}'),
-      endDate: DateTime.tryParse('${raw['end_date']}'),
+      startDate: readStoredDate(raw['start_date']),
+      endDate: readStoredDate(raw['end_date']),
       departments: [
         if (raw['departments'] is List)
           for (final department in raw['departments'] as List)
@@ -435,8 +439,8 @@ class TaskManagerColumnTags {
   }
 }
 
-/// One action on the task manager board: a task was added or moved, or a
-/// note was added.
+/// One action on the task manager board: a task was added, moved, edited,
+/// deleted, or a note was added.
 class TaskManagerHistory {
   const TaskManagerHistory({
     required this.id,
@@ -453,7 +457,7 @@ class TaskManagerHistory {
     this.createdAt,
   });
 
-  /// added, moved, or note.
+  /// added, moved, edited, deleted, or note.
   final String action;
 
   final String id;
@@ -821,6 +825,41 @@ abstract final class TaskManagerDirectory {
       }
       transaction.set(_projects, {
         'task_manager_items': items,
+        if (history != null)
+          'task_manager_history': FieldValue.arrayUnion([history.toMap()]),
+      }, SetOptions(merge: true));
+    });
+  }
+
+  /// Removes one board task and keeps its history, including [history].
+  static Future<void> removeItem(
+    TaskManagerItem item, {
+    TaskManagerHistory? history,
+  }) async {
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(_projects);
+      final data = snapshot.data() ?? const <String, dynamic>{};
+
+      bool sameItem(Map entry) {
+        final current = TaskManagerItem.fromMap(entry);
+        if (current == null) return false;
+        if (item.id.isNotEmpty) return current.id == item.id;
+        return current.id.isEmpty &&
+            current.title == item.title &&
+            current.createdAt == item.createdAt;
+      }
+
+      List<Map<String, Object?>> kept(Object? raw, bool Function(Map) drop) {
+        return [
+          if (raw is List)
+            for (final entry in raw)
+              if (entry is Map && !drop(entry))
+                Map<String, Object?>.from(entry),
+        ];
+      }
+
+      transaction.set(_projects, {
+        'task_manager_items': kept(data['task_manager_items'], sameItem),
         if (history != null)
           'task_manager_history': FieldValue.arrayUnion([history.toMap()]),
       }, SetOptions(merge: true));

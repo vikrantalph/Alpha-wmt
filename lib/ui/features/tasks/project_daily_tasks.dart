@@ -42,10 +42,116 @@ class _ProjectDailyItem {
   bool get pending => bucket == ProjectDailyBucket.pending;
 }
 
+DateTime _localDay(DateTime value) {
+  final local = value.toLocal();
+  return DateTime(local.year, local.month, local.day);
+}
+
+/// True when [day] falls on or between [start] and [end].
+bool projectDailyIncludesDay(DateTime start, DateTime end, DateTime day) {
+  final on = _localDay(day);
+  return !on.isBefore(_localDay(start)) && !on.isAfter(_localDay(end));
+}
+
+/// Personal shows only the signed-in person.
+/// Team lead Team shows the whole team, including the lead.
+/// Client servicing Project shows tasks on projects they handle.
+bool projectDailyInScope({
+  required bool canSeeTeam,
+  required bool showTeam,
+  required bool csTeam,
+  required String personId,
+  required String selfId,
+  required String handledById,
+}) {
+  if (!canSeeTeam) return true;
+  final self = selfId.trim().toUpperCase();
+  final person = personId.trim().toUpperCase();
+  if (!showTeam) return person == self;
+  if (csTeam) return handledById.trim().toUpperCase() == self;
+  return true;
+}
+
+/// True when a board task belongs on [day].
+/// A task dated 2 Jan to 5 Jan stays off 30 Dec.
+bool projectDailyBoardItemOnDay({
+  required DateTime day,
+  required DateTime projectStart,
+  required DateTime projectEnd,
+  DateTime? startDate,
+  DateTime? endDate,
+}) {
+  if (!projectDailyIncludesDay(projectStart, projectEnd, day)) return false;
+  final start = startDate ?? endDate ?? projectStart;
+  final end = endDate ?? startDate ?? projectEnd;
+  return projectDailyIncludesDay(start, end, day);
+}
+
+/// Compact day label used by the Tasks day switcher, such as `30 DEC`.
+String taskDayLabel(DateTime day) => '${day.day} ${monthShort(day)}';
+
+/// Moves the Tasks list one day earlier or later.
+class TaskDaySwitcher extends StatelessWidget {
+  const TaskDaySwitcher({
+    super.key,
+    required this.day,
+    required this.onChanged,
+  });
+
+  final DateTime day;
+  final ValueChanged<DateTime> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = dateOnly(day);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'Previous day',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => onChanged(DateTime(on.year, on.month, on.day - 1)),
+          icon: const Icon(Icons.chevron_left, color: AlphaColors.white),
+        ),
+        Text(
+          taskDayLabel(on),
+          style: AlphaType.body(14, weight: FontWeight.w700),
+        ),
+        IconButton(
+          tooltip: 'Next day',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => onChanged(DateTime(on.year, on.month, on.day + 1)),
+          icon: const Icon(Icons.chevron_right, color: AlphaColors.white),
+        ),
+      ],
+    );
+  }
+}
+
+/// True when [query] is empty, or it matches the person or the project.
+bool projectDailyMatchesSearch({
+  required String query,
+  required String personName,
+  required String personId,
+  required String projectName,
+}) {
+  final needle = query.trim().toLowerCase();
+  if (needle.isEmpty) return true;
+  return personName.toLowerCase().contains(needle) ||
+      personId.toLowerCase().contains(needle) ||
+      projectName.toLowerCase().contains(needle);
+}
+
 /// Project tasks and task board tasks assigned to the signed-in person for
 /// today, shown on the daily Tasks page.
 class ProjectDailyTasks extends StatefulWidget {
-  const ProjectDailyTasks({super.key});
+  const ProjectDailyTasks({super.key, this.query = '', this.day});
+
+  /// Filters the list by person or project. Empty shows every task.
+  final String query;
+
+  /// Day whose tasks are shown. Null means today.
+  final DateTime? day;
 
   @override
   State<ProjectDailyTasks> createState() => ProjectDailyTasksState();
@@ -67,15 +173,34 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  bool _includesToday(DateTime start, DateTime end) {
-    final today = dateOnly(DateTime.now());
-    final from = dateOnly(start);
-    final to = dateOnly(end);
-    return !today.isBefore(from) && !today.isAfter(to);
+  DateTime get _selectedDay => dateOnly(widget.day ?? DateTime.now());
+
+  bool get _isToday => isSameDay(_selectedDay, DateTime.now());
+
+  bool _includesDay(DateTime start, DateTime end) =>
+      projectDailyIncludesDay(start, end, _selectedDay);
+
+  bool _boardItemOnDay(ProjectTask task, TaskManagerItem item) {
+    return projectDailyBoardItemOnDay(
+      day: _selectedDay,
+      projectStart: task.startDate,
+      projectEnd: task.endDate,
+      startDate: item.startDate,
+      endDate: item.endDate,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant ProjectDailyTasks oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = dateOnly(oldWidget.day ?? DateTime.now());
+    if (!isSameDay(before, _selectedDay)) _load();
   }
 
   bool _sameId(String left, String right) =>
       left.trim().toUpperCase() == right.trim().toUpperCase();
+
+  Future<void> reload() => _load();
 
   Future<void> _load() async {
     if (!mounted) return;
@@ -110,10 +235,10 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
           name.trim().toLowerCase(),
       };
       final teamIds = {
+        if (_leadTeam) me.trim().toUpperCase(),
         if (_leadTeam)
           for (final person in people)
-            if (!_sameId(person.employeeId, me) &&
-                departments.contains(person.department.trim().toLowerCase()))
+            if (departments.contains(person.department.trim().toLowerCase()))
               person.employeeId.trim().toUpperCase(),
       };
       final teamNames = {
@@ -142,27 +267,24 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
         final project = projectOf(task);
         if (project == null || !access.canSeeTask(project, task)) continue;
         final handled = _csTeam && access.handles(project);
-        final taskToday = _includesToday(task.startDate, task.endDate);
-        if (!handled && !taskToday) continue;
+        final taskOnDay = _includesDay(task.startDate, task.endDate);
+        if (!taskOnDay) continue;
 
         final assigned = [
           for (final item in boardItems)
             if (item.belongsTo(task)) item,
         ];
         for (final item in assigned) {
-          final start = item.startDate;
-          final end = item.endDate;
-          final itemToday =
-              start == null || end == null || _includesToday(start, end);
+          final itemOnDay = _boardItemOnDay(task, item);
           final delivered = item.columns.first == TaskManagerStage.delivery;
-          final deliveredToday = taskDeliveredToday(
+          final deliveredOnDay = taskDeliveredToday(
             item: item,
             history: history,
-            today: DateTime.now(),
-            datesIncludeToday: itemToday,
+            today: _selectedDay,
+            datesIncludeToday: itemOnDay,
           );
-          if (delivered && !deliveredToday) continue;
-          if (!delivered && !handled && !itemToday) continue;
+          if (delivered && !deliveredOnDay) continue;
+          if (!delivered && !itemOnDay) continue;
           final known = <String, ProjectTeamMember>{};
           for (final people in [
             item.tagged,
@@ -175,16 +297,16 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
             }
           }
 
-          final todayItem = delivered ? deliveredToday : taskToday && itemToday;
+          final dayItem = delivered ? deliveredOnDay : taskOnDay && itemOnDay;
           final subjects = <String>[
-            if (_admin && todayItem) ...known.keys,
-            if (!_admin && todayItem) me,
-            if (_leadTeam && todayItem)
+            if (_admin && dayItem) ...known.keys,
+            if (!_admin && dayItem) me,
+            if (_leadTeam && dayItem)
               for (final id in known.keys)
                 if (teamIds.contains(id)) id,
-            if (handled) ...known.keys,
+            if (handled && dayItem) ...known.keys,
           ];
-          if (((_admin && todayItem) || handled) && known.isEmpty) {
+          if (((_admin && dayItem) || (handled && dayItem)) && known.isEmpty) {
             subjects.add('');
           }
 
@@ -242,9 +364,21 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
     }
   }
 
+  bool _matchesQuery(_ProjectDailyItem item) {
+    return projectDailyMatchesSearch(
+      query: widget.query,
+      personName: item.personName,
+      personId: item.personId,
+      projectName: item.project.name,
+    );
+  }
+
   List<_ProjectDailyItem> get _visible => [
     for (final item in _items)
-      if ((_bucket == null || item.bucket == _bucket) && _inScope(item)) item,
+      if ((_bucket == null || item.bucket == _bucket) &&
+          _inScope(item) &&
+          _matchesQuery(item))
+        item,
   ];
 
   String get _filterLabel {
@@ -258,9 +392,9 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
   }
 
   String _copyText() {
-    final now = DateTime.now();
+    final day = _selectedDay;
     final lines = <String>[
-      'Tasks for ${now.day} ${monthShort(now)} ${now.year}',
+      'Tasks for ${day.day} ${monthShort(day)} ${day.year}',
       'Filter: $_filterLabel',
       '',
     ];
@@ -273,12 +407,13 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
     String compact(String value) =>
         value.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-    String priorityMark(String priority) => switch (priority.trim().toLowerCase()) {
-      'high' => ' (1)',
-      'medium' => ' (2)',
-      'low' => ' (3)',
-      _ => '',
-    };
+    String priorityMark(String priority) =>
+        switch (priority.trim().toLowerCase()) {
+          'high' => ' (1)',
+          'medium' => ' (2)',
+          'low' => ' (3)',
+          _ => '',
+        };
 
     void addItems(List<_ProjectDailyItem> items, {String indent = ''}) {
       final buckets = _bucket == null
@@ -372,18 +507,22 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
           const SizedBox(height: 14),
           Row(
             children: [
-              Text(
-                _admin || (_canSeeTeam && _showTeam)
-                    ? (_csTeam
-                          ? 'PROJECTS YOU HANDLE'
-                          : _canSeeTeam
-                          ? 'TEAM PROJECT TASKS FOR TODAY'
-                          : 'ALL PROJECT TASKS FOR TODAY')
-                    : 'PROJECT TASKS FOR TODAY',
-                style: AlphaType.mark(
-                  11,
-                  color: AlphaColors.mist,
-                  tracking: 1.6,
+              Expanded(
+                child: Text(
+                  _admin || (_canSeeTeam && _showTeam)
+                      ? (_csTeam
+                            ? 'PROJECTS YOU HANDLE'
+                            : _canSeeTeam
+                            ? 'TEAM PROJECT TASKS FOR ${_isToday ? 'TODAY' : taskDayLabel(_selectedDay)}'
+                            : 'ALL PROJECT TASKS FOR ${_isToday ? 'TODAY' : taskDayLabel(_selectedDay)}')
+                      : 'PROJECT TASKS FOR ${_isToday ? 'TODAY' : taskDayLabel(_selectedDay)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AlphaType.mark(
+                    11,
+                    color: AlphaColors.mist,
+                    tracking: 1.6,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -450,16 +589,20 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
   String get _selfId => ProjectAccess(SessionScope.of(context)).employeeId;
 
   bool _inScope(_ProjectDailyItem item) {
-    if (!_canSeeTeam) return true;
-    if (!_showTeam) return item.personId == _selfId;
-    if (_csTeam) return _sameId(item.project.handledById, _selfId);
-    return item.personId != _selfId;
+    return projectDailyInScope(
+      canSeeTeam: _canSeeTeam,
+      showTeam: _showTeam,
+      csTeam: _csTeam,
+      personId: item.personId,
+      selfId: _selfId,
+      handledById: item.project.handledById,
+    );
   }
 
   Widget _filters() {
     final scoped = [
       for (final item in _items)
-        if (_inScope(item)) item,
+        if (_inScope(item) && _matchesQuery(item)) item,
     ];
     final ongoingCount = scoped
         .where((item) => item.bucket == ProjectDailyBucket.ongoing)
@@ -551,31 +694,37 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
           const Icon(Icons.folder_outlined, size: 28, color: AlphaColors.mute),
           const SizedBox(height: 12),
           Text(
-            _csTeam && _showTeam
+            widget.query.trim().isNotEmpty
+                ? 'No tasks match “${widget.query.trim()}”.'
+                : _csTeam && _showTeam
                 ? 'No tasks on projects you handle.'
                 : switch (_bucket) {
-                    null => 'No project tasks for today.',
+                    null =>
+                      'No project tasks for ${_isToday ? 'today' : taskDayLabel(_selectedDay)}.',
                     ProjectDailyBucket.done =>
-                      'No done project tasks for today.',
+                      'No done project tasks for ${_isToday ? 'today' : taskDayLabel(_selectedDay)}.',
                     ProjectDailyBucket.pending =>
-                      'No pending project tasks for today.',
+                      'No pending project tasks for ${_isToday ? 'today' : taskDayLabel(_selectedDay)}.',
                     ProjectDailyBucket.ongoing =>
-                      'No ongoing project tasks for today.',
+                      'No ongoing project tasks for ${_isToday ? 'today' : taskDayLabel(_selectedDay)}.',
                   },
             style: AlphaType.body(16, weight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
           Text(
-            _csTeam && _showTeam
+            widget.query.trim().isNotEmpty
+                ? 'Search by person or project.'
+                : _csTeam && _showTeam
                 ? 'Work on projects you handle appears here, with who is doing each task.'
                 : switch (_bucket) {
-                    null => 'Project tasks assigned for today appear here.',
+                    null =>
+                      'Project tasks assigned for ${_isToday ? 'today' : taskDayLabel(_selectedDay)} appear here.',
                     ProjectDailyBucket.done =>
                       'Tasks moved on to the next department appear here.',
                     ProjectDailyBucket.pending =>
                       'Tasks moved back to an earlier department appear here.',
                     ProjectDailyBucket.ongoing =>
-                      'Project tasks assigned for today appear here.',
+                      'Project tasks assigned for ${_isToday ? 'today' : taskDayLabel(_selectedDay)} appear here.',
                   },
             textAlign: TextAlign.center,
             style: AlphaType.body(13, color: AlphaColors.mute),
@@ -718,11 +867,11 @@ class ProjectDailyTasksState extends State<ProjectDailyTasks> {
           const SizedBox(height: 12),
           InkWell(
             onTap: () => _open(first),
-            child: Text(
+            child: AlphaDisplayText(
               _capitalized(task.heading),
+              size: 24,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AlphaType.display(24),
             ),
           ),
           const SizedBox(height: 12),

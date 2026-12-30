@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../data/firestore/rating_directory.dart';
 import '../../../domain/models/rating.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../rating/rating_widgets.dart';
 
@@ -14,7 +15,7 @@ class AdminRatings extends StatefulWidget {
   State<AdminRatings> createState() => _AdminRatingsState();
 }
 
-class _AdminRatingsState extends State<AdminRatings> {
+class _AdminRatingsState extends State<AdminRatings> with ReloadOnRefresh {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   final Map<String, List<PeerRating>> _cache = {};
   List<PeerRating>? _ratings;
@@ -37,6 +38,9 @@ class _AdminRatingsState extends State<AdminRatings> {
     super.initState();
     _load();
   }
+
+  @override
+  Future<void> reloadView() => _load(force: true);
 
   Future<void> _load({bool force = false}) async {
     final key = _key;

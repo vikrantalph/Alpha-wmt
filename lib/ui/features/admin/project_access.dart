@@ -71,6 +71,12 @@ class ProjectAccess {
     return isAdmin || isCreative || handles(project);
   }
 
+  /// Admins and the person handling the project can delete project tasks
+  /// and task manager cards.
+  bool canDeleteTask(ProjectRecord project) {
+    return isAdmin || handles(project);
+  }
+
   /// People who only view a project see the tasks they are tagged on.
   List<ProjectTask> visibleTasks(
     ProjectRecord project,

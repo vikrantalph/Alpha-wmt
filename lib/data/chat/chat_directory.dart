@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../domain/models/chat.dart';
 import '../notifications/chat_alerts.dart';
+import '../notifications/local_alert.dart';
 import '../notifications/studio_alerts.dart';
 import 'chat_files.dart';
 import 'chat_media.dart';
@@ -82,6 +83,11 @@ class ChatDirectory extends ChangeNotifier {
   Timer? _saveState;
   var _disposed = false;
 
+  /// False until the room list matches the server. Catch-up after a Firebase
+  /// notification must not post that same chat again.
+  var _caughtUp = false;
+  var _catching = false;
+
   FirebaseDatabase get _db => FirebaseDatabase.instanceFor(
     app: Firebase.app(),
     databaseURL: chatDatabaseUrl,
@@ -97,28 +103,80 @@ class ChatDirectory extends ChangeNotifier {
   @protected
   void seedRooms(List<ChatRoom> rooms) {
     for (final room in rooms) {
-      (room.kind == ChatKind.channel ? _channels : _directs)[room.id] = room;
+      final stored = _namedNotes(room);
+      (stored.kind == ChatKind.channel ? _channels : _directs)[stored.id] =
+          stored;
     }
   }
 
   bool _inDates(ChatRoom room) => dates == null || _matched.contains(room.id);
+
+  ChatRoom? roomById(String id) {
+    final key = id.trim();
+    if (key.isEmpty) return null;
+    return _channels[key] ?? _directs[key];
+  }
 
   List<ChatRoom> get channels => [
     for (final room in _allRooms)
       if (room.isChannel && _inDates(room)) room,
   ]..sort((a, b) => a.name.compareTo(b.name));
 
+  /// The signed-in person's notes chat. It stays listed even before the
+  /// first note is saved.
+  ChatRoom get notesRoom {
+    final id = notesRoomId(me);
+    final existing = _directs[id];
+    if (existing == null) {
+      return ChatRoom(
+        id: id,
+        kind: ChatKind.direct,
+        name: notesTitle,
+        peerId: me,
+      );
+    }
+    return _namedNotes(existing);
+  }
+
+  ChatRoom _namedNotes(ChatRoom room) {
+    if (!isNotesRoomId(room.id) || room.name == notesTitle) return room;
+    return ChatRoom(
+      id: room.id,
+      kind: room.kind,
+      name: notesTitle,
+      peerId: room.peerId.isEmpty ? me : room.peerId,
+      topic: room.topic,
+      lastText: room.lastText,
+      lastRev: room.lastRev,
+      lastSender: room.lastSender,
+      lastSenderName: room.lastSenderName,
+      threadText: room.threadText,
+      threadRev: room.threadRev,
+      threadSender: room.threadSender,
+      threadSenderName: room.threadSenderName,
+    );
+  }
+
   List<ChatRoom> get directs {
-    final list = _directs.values
-        .where((room) => !room.isPrivate && _inDates(room))
-        .toList();
+    final list = [
+      for (final room in _directs.values)
+        if (!room.isPrivate && _inDates(room)) _namedNotes(room),
+    ];
     final pending = opened;
     if (pending != null &&
         !pending.isChannel &&
         !_directs.containsKey(pending.id)) {
-      list.add(pending);
+      list.add(_namedNotes(pending));
     }
-    return list..sort((a, b) => b.latestRev.compareTo(a.latestRev));
+    if (!readOnly &&
+        dates == null &&
+        !list.any((room) => room.id == notesRoom.id)) {
+      list.add(notesRoom);
+    }
+    list.sort((a, b) => b.latestRev.compareTo(a.latestRev));
+    final notesAt = list.indexWhere((room) => isNotesRoomId(room.id));
+    if (notesAt > 0) list.insert(0, list.removeAt(notesAt));
+    return list;
   }
 
   bool isUnread(ChatRoom room) {
@@ -167,14 +225,33 @@ class ChatDirectory extends ChangeNotifier {
     _hiddenForMe.addAll(await ChatStore.loadHidden(me));
     final state = await ChatStore.loadState(me);
     for (final room in state.rooms) {
-      (room.kind == ChatKind.channel ? _channels : _directs)[room.id] = room;
-      _seenRev[room.id] = room.latestRev;
+      final stored = _namedNotes(room);
+      (stored.kind == ChatKind.channel ? _channels : _directs)[stored.id] =
+          stored;
+      _seenRev[stored.id] = stored.latestRev;
     }
     _marks.addAll(state.marks);
     ready = true;
-    StudioAlerts.chatReady = true;
     _notify();
 
+    _catching = true;
+    try {
+      await _syncSeen();
+    } finally {
+      _catching = false;
+    }
+    if (_disposed) return;
+    _listenLive();
+    if (_caughtUp) {
+      StudioAlerts.chatReady = true;
+    } else {
+      unawaited(_resumeLive());
+    }
+    unawaited(_ensureGeneral());
+    unawaited(_shareHidden(_hiddenForMe));
+  }
+
+  void _listenLive() {
     final channels = _root.child('channels');
     _subs
       ..add(channels.onChildAdded.listen(_onChannel, onError: _readError))
@@ -211,8 +288,54 @@ class ChatDirectory extends ChangeNotifier {
           }
         }, onError: _readError),
       );
-    unawaited(_ensureGeneral());
-    unawaited(_shareHidden(_hiddenForMe));
+  }
+
+  /// Reads the current rooms and remembers their latest rev without alerting.
+  Future<void> _syncSeen() async {
+    try {
+      final channels = await _root.child('channels').get();
+      if (_disposed) return;
+      _remember(_channels, channels, ChatRoom.fromChannel);
+      final inbox = await _root.child('inbox').child(me).get();
+      if (_disposed) return;
+      _remember(_directs, inbox, ChatRoom.fromInbox, inbox: true);
+      _caughtUp = true;
+    } on Object catch (error, stack) {
+      debugPrint('Chat catch-up failed: $error\n$stack');
+    }
+  }
+
+  void _remember(
+    Map<String, ChatRoom> rooms,
+    DataSnapshot snapshot,
+    ChatRoom? Function(String id, Object? value) read, {
+    bool inbox = false,
+  }) {
+    for (final child in snapshot.children) {
+      final room = read(child.key ?? '', child.value);
+      if (room == null) continue;
+      final stored = inbox ? _namedNotes(room) : room;
+      rooms[stored.id] = stored;
+      _seenRev[stored.id] = stored.latestRev;
+    }
+    _notify();
+  }
+
+  Future<void> _resumeLive() async {
+    if (_disposed || readOnly || _catching) return;
+    _catching = true;
+    _caughtUp = false;
+    StudioAlerts.chatReady = false;
+    try {
+      await _syncSeen();
+      if (!_caughtUp && !_disposed) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!_disposed) await _syncSeen();
+      }
+    } finally {
+      _catching = false;
+      if (!_disposed && _caughtUp) StudioAlerts.chatReady = true;
+    }
   }
 
   void _startViewing() {
@@ -309,8 +432,9 @@ class ChatDirectory extends ChangeNotifier {
       event.snapshot.value,
     );
     if (room == null) return;
-    _directs[room.id] = room;
-    _arrived(room, changed: event.type == DatabaseEventType.childChanged);
+    final named = _namedNotes(room);
+    _directs[named.id] = named;
+    _arrived(named, changed: event.type == DatabaseEventType.childChanged);
   }
 
   void _onRemoved(DatabaseEvent event) {
@@ -336,8 +460,8 @@ class ChatDirectory extends ChangeNotifier {
     final freshMessage = room.lastRev > seen;
     final freshReply = room.threadRev > seen && room.threadRev > room.lastRev;
     _seenRev[room.id] = room.latestRev;
-    // After a relaunch the first server snapshot is childAdded. A cached room
-    // whose latest rev moved forward is a new message, not a quiet first sync.
+    // After a relaunch the first server snapshot is childAdded. Catch-up of a
+    // message Firebase already showed is not a new local alert.
     final alert = changed || (known && room.latestRev > seen);
     if (room.id == openId) {
       opened = room;
@@ -347,8 +471,8 @@ class ChatDirectory extends ChangeNotifier {
     // A running Mac still posts the chat alert. The system push can arrive
     // late, or the local notifications plugin can swallow the remote banner
     // while the app is open.
-    if (alert && !quiet) {
-      if (freshReply && room.threadSender != me) {
+    if (announceLiveAlert(caughtUp: _caughtUp) && alert && !quiet) {
+      if (freshReply && chatKey(room.threadSender) != me) {
         final body = room.threadText.trim();
         if (body.isNotEmpty) {
           final who = room.threadSenderName.trim();
@@ -356,10 +480,11 @@ class ChatDirectory extends ChangeNotifier {
             ChatAlerts.show(
               title: '${room.title} · thread',
               body: room.isChannel && who.isNotEmpty ? '$who: $body' : body,
+              roomId: room.id,
             ),
           );
         }
-      } else if (freshMessage && room.lastSender != me) {
+      } else if (freshMessage && chatKey(room.lastSender) != me) {
         final body = room.lastText.trim();
         if (body.isNotEmpty) {
           final who = room.lastSenderName.trim();
@@ -367,6 +492,7 @@ class ChatDirectory extends ChangeNotifier {
             ChatAlerts.show(
               title: room.title,
               body: room.isChannel && who.isNotEmpty ? '$who: $body' : body,
+              roomId: room.id,
             ),
           );
         }
@@ -381,6 +507,7 @@ class ChatDirectory extends ChangeNotifier {
     foreground = value;
     final room = opened;
     if (value && room != null) _markRead(room);
+    if (value) unawaited(_resumeLive());
     _notify();
   }
 
@@ -450,6 +577,43 @@ class ChatDirectory extends ChangeNotifier {
     _roomSubs
       ..add(changes.onChildAdded.listen((e) => _onMessage(room.id, e)))
       ..add(changes.onChildChanged.listen((e) => _onMessage(room.id, e)));
+  }
+
+  /// Reloads the room list and the open conversation from the server.
+  Future<void> refresh() async {
+    if (_disposed) return;
+    try {
+      final channels = await _root.child('channels').get();
+      if (_disposed) return;
+      _fill(_channels, channels, ChatRoom.fromChannel);
+      final inbox = await _root.child('inbox').child(me).get();
+      if (_disposed) return;
+      _fill(_directs, inbox, ChatRoom.fromInbox);
+      final roomId = openId;
+      if (roomId == null) return;
+      if (readOnly) {
+        await loadPages(roomId);
+        return;
+      }
+      final snap = await _messages(roomId)
+          .orderByKey()
+          .limitToLast(_page)
+          .get();
+      if (openId != roomId) return;
+      for (final child in snap.children) {
+        final message = ChatMessage.fromDatabase(
+          child.key ?? '',
+          child.value,
+          roomId: roomId,
+        );
+        if (message == null) continue;
+        log.upsert(message);
+      }
+      _queueLog(roomId);
+      _notify();
+    } on Object catch (error, stack) {
+      debugPrint('Chat was not refreshed: $error\n$stack');
+    }
   }
 
   /// Pages of the open room in a view-only desk.
@@ -749,7 +913,11 @@ class ChatDirectory extends ChangeNotifier {
     required String name,
   }) async {
     final peer = chatKey(employeeId);
-    if (readOnly || peer.isEmpty || peer == me) return;
+    if (readOnly || peer.isEmpty) return;
+    if (peer == me) {
+      await openRoom(_directs[notesRoomId(me)] ?? notesRoom);
+      return;
+    }
     final id = directRoomId(me, peer);
     final room =
         _directs[id] ??
@@ -1237,6 +1405,11 @@ class ChatDirectory extends ChangeNotifier {
       };
     }
     if (room.isChannel) return {'channels/${room.id}': {}};
+    if (isNotesRoomId(room.id) || chatKey(room.peerId) == me) {
+      return {
+        'inbox/$me/${room.id}': {'peer_id': me, 'peer_name': notesTitle},
+      };
+    }
     return {
       'inbox/$me/${room.id}': {'peer_id': room.peerId, 'peer_name': room.name},
       'inbox/${room.peerId}/${room.id}': {'peer_id': me, 'peer_name': meName},

@@ -13,7 +13,9 @@ abstract final class AppConst {
   static String requiredVersion = '';
 
   /// Desktop version the studio requires, stored as `software_version`.
-  static String softwareVersion = '1.0.0';
+  /// Empty until the studio config is loaded, so a cold start does not
+  /// treat the placeholder as a required update.
+  static String softwareVersion = '';
 
   /// Download page opened on Windows and macOS when the software version does not match.
   static const softwareUpdateUrl = 'https://thealphaagency-1e87c.web.app';

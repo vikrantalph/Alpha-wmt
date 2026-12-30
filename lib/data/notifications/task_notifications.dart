@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../firestore/project_task_directory.dart';
 import 'agency_push.dart';
 import 'notification_sender.dart';
+import 'studio_alerts.dart';
 import 'task_chat_link.dart';
 
 /// Push notifications for project tasks, sent to the people tagged on them.
@@ -138,6 +139,7 @@ class WindowsTaskAlerts {
     if (_watch != null && _employee == id) return;
     await stop();
     _employee = id;
+    StudioAlerts.taskWatching = true;
     _watch = _events.snapshots().listen(
       (snapshot) {
         final raw = snapshot.data()?['events'];
@@ -172,6 +174,7 @@ class WindowsTaskAlerts {
             AgencyPush.showText(
               title: title.isEmpty ? 'The Alpha Agency' : title,
               body: body.isEmpty ? title : body,
+              kind: 'task',
               link: event['link']?.toString() ?? '',
             ),
           );
@@ -189,5 +192,6 @@ class WindowsTaskAlerts {
     _employee = '';
     _seen.clear();
     _ready = false;
+    StudioAlerts.taskWatching = false;
   }
 }

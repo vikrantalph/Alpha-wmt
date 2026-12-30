@@ -10,6 +10,7 @@ import '../../../data/ai/alpha_ai_store.dart';
 import '../../../data/api/gemini_api.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/ai_markdown.dart';
@@ -30,7 +31,7 @@ class _PendingFile {
   final Uint8List bytes;
 }
 
-class _AlphaAiViewState extends State<AlphaAiView> {
+class _AlphaAiViewState extends State<AlphaAiView> with ReloadOnRefresh {
   final _input = TextEditingController();
   final _search = TextEditingController();
   final _scroll = ScrollController();
@@ -60,6 +61,9 @@ class _AlphaAiViewState extends State<AlphaAiView> {
   }
 
   bool _loading = false;
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     _loading = true;

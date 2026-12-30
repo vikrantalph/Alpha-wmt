@@ -290,6 +290,9 @@ class ChatRoom {
       (item) => item.name == data['kind'],
       orElse: () => ChatKind.channel,
     );
+    if (kind == ChatKind.direct && isNotesRoomId(id)) {
+      return _build(id, kind, {...data, 'name': notesTitle});
+    }
     return _build(id, kind, data);
   }
 
@@ -304,9 +307,12 @@ class ChatRoom {
     if (data['kind'] == ChatKind.private.name) {
       return _build(id, ChatKind.private, data);
     }
+    final peer = data['peer_id']?.toString() ?? '';
+    final notes =
+        isNotesRoomId(id) || (peer.isNotEmpty && id == notesRoomId(peer));
     return _build(id, ChatKind.direct, {
       ...data,
-      'name': data['peer_name'] ?? data['name'],
+      'name': notes ? notesTitle : data['peer_name'] ?? data['name'],
     });
   }
 
@@ -339,6 +345,18 @@ String directRoomId(String a, String b) {
   final right = chatKey(b);
   if (left.compareTo(right) <= 0) return 'dm_${left}__$right';
   return 'dm_${right}__$left';
+}
+
+/// Title of the private chat a person keeps with themselves.
+const notesTitle = 'My Notes (You)';
+
+String notesRoomId(String employeeId) => directRoomId(employeeId, employeeId);
+
+/// A direct room whose two sides are the same person.
+bool isNotesRoomId(String roomId) {
+  if (!roomId.startsWith('dm_')) return false;
+  final parts = roomId.substring(3).split('__');
+  return parts.length == 2 && parts[0].isNotEmpty && parts[0] == parts[1];
 }
 
 String channelSlug(String raw) {

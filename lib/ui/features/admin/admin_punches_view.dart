@@ -1,19 +1,38 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../app_const.dart';
+import '../../../data/firestore/leave_directory.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/user_directory.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../home/home_view.dart';
 import '../home/punch_dial.dart';
 import 'attendance_sheet.dart';
+import 'punch_month.dart';
 import 'status_mark.dart';
+
+bool get _desktop {
+  final platform = defaultTargetPlatform;
+  return platform == TargetPlatform.macOS ||
+      platform == TargetPlatform.windows;
+}
+
+/// Phone punch details fill the screen. Software keeps the half-screen panel.
+@visibleForTesting
+Size punchHoldPanelSize(Size screen) =>
+    _desktop ? Size(screen.width / 2, screen.height) : screen;
+
+/// Phone opens employee details on tap. Software still uses long press.
+@visibleForTesting
+bool punchHoldOnTap() => !_desktop;
 
 class AdminPunchesView extends StatefulWidget {
   const AdminPunchesView({
@@ -48,13 +67,14 @@ class _LeftOpen {
 
 class _PersonDay {
   const _PersonDay({
-    required this.employeeId,
+    required this.employeeId, 
     required this.name,
     required this.shifts,
     required this.late,
     required this.blocked,
     required this.deviceLocked,
     required this.mockLocation,
+    this.department = '',
     this.leftOpen = const [],
     this.cover,
   });
@@ -66,6 +86,7 @@ class _PersonDay {
   final bool blocked;
   final bool deviceLocked;
   final bool mockLocation;
+  final String department;
   final List<_LeftOpen> leftOpen;
 
   /// `leave` or `wfh` when an admin marked today.
@@ -85,8 +106,10 @@ class _PersonDay {
 
 enum _PunchList { all, punchedIn, punchedOut, absent }
 
-class _AdminPunchesViewState extends State<AdminPunchesView> {
+class _AdminPunchesViewState extends State<AdminPunchesView>
+    with ReloadOnRefresh {
   List<_PersonDay> _rows = const [];
+  Map<String, List<_LeftOpen>> _todayOpen = const {};
   _PunchList _list = _PunchList.all;
   String _query = '';
   bool _loading = true;
@@ -98,6 +121,9 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
     super.initState();
     _load();
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final now = DateTime.now();
@@ -173,6 +199,7 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
             _LeftOpen(title: item.task.title, reason: item.task.pendingReason),
           );
     }
+    _todayOpen = openById;
     final coverById = <String, String>{};
     for (final status in statuses) {
       if (!isSameDay(status.day, DateTime.now())) continue;
@@ -196,6 +223,7 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
           blocked: person?.blocked ?? false,
           deviceLocked: person?.deviceLocked ?? false,
           mockLocation: person?.mockLocation ?? false,
+          department: person?.department ?? '',
           leftOpen: punchedOut
               ? openById[entry.key.trim().toUpperCase()] ?? const []
               : const [],
@@ -344,9 +372,60 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
   Future<void> _hold(_PersonDay row) async {
     if (_busyId != null) return;
     HapticFeedback.mediumImpact();
-    final action = await showDialog<_HoldAction>(
+    final phone = !_desktop;
+    final action = await showGeneralDialog<_HoldAction>(
       context: context,
-      builder: (context) => _HoldDialog(row: row),
+      barrierDismissible: true,
+      barrierLabel: 'Close',
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      transitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        final size = MediaQuery.sizeOf(context);
+        final panel = Material(
+          color: AlphaColors.black,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: phone
+                  ? null
+                  : const Border(left: BorderSide(color: AlphaColors.line)),
+            ),
+            child: _HoldDialog(
+              row: row,
+              openTasks:
+                  _todayOpen[row.employeeId.trim().toUpperCase()] ?? const [],
+            ),
+          ),
+        );
+        final panelSize = punchHoldPanelSize(size);
+        if (phone) {
+          return SizedBox(
+            width: panelSize.width,
+            height: panelSize.height,
+            child: panel,
+          );
+        }
+        return Align(
+          alignment: Alignment.centerRight,
+          child: SizedBox(
+            width: panelSize.width,
+            height: panelSize.height,
+            child: panel,
+          ),
+        );
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+        return SlideTransition(
+          position: Tween<Offset>(
+            begin: phone ? const Offset(0, 1) : const Offset(1, 0),
+            end: Offset.zero,
+          ).animate(curved),
+          child: child,
+        );
+      },
     );
     if (action == null || !mounted) return;
     if (action == _HoldAction.leave || action == _HoldAction.wfh) {
@@ -557,6 +636,9 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
               Expanded(
                 child: GestureDetector(
                   onLongPress: () => askFloorReset(context, widget.onSignedOut),
+                  onSecondaryTap: _desktop
+                      ? () => askFloorReset(context, widget.onSignedOut)
+                      : null,
                   behavior: HitTestBehavior.opaque,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -720,7 +802,9 @@ class _AdminPunchesViewState extends State<AdminPunchesView> {
                                     child: _PunchCard(
                                       row: row,
                                       busy: _busyId == row.employeeId,
-                                      onTap: row.leftPending
+                                      onTap: widget.managing && punchHoldOnTap()
+                                          ? () => _hold(row)
+                                          : row.leftPending
                                           ? () => _showLeftOpen(row)
                                           : null,
                                       onHold: widget.managing
@@ -1118,7 +1202,8 @@ class _PunchCard extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          onLongPress: onHold,
+          onLongPress: punchHoldOnTap() ? null : onHold,
+          onSecondaryTap: _desktop ? onHold : null,
           borderRadius: BorderRadius.circular(20),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
@@ -1283,7 +1368,9 @@ class _PunchCard extends StatelessWidget {
                 if (row.leftPending) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'Tap to see ${row.leftOpen.length == 1 ? '1 open task' : '${row.leftOpen.length} open tasks'}',
+                    punchHoldOnTap() && onHold != null
+                        ? 'Tap for details'
+                        : 'Tap to see ${row.leftOpen.length == 1 ? '1 open task' : '${row.leftOpen.length} open tasks'}',
                     style: AlphaType.body(12, color: AlphaColors.mist),
                   ),
                 ],
@@ -1437,13 +1524,92 @@ enum _HoldAction {
   unrestrict,
 }
 
-class _HoldDialog extends StatelessWidget {
-  const _HoldDialog({required this.row});
+class _HoldDialog extends StatefulWidget {
+  const _HoldDialog({required this.row, required this.openTasks});
 
   final _PersonDay row;
+  final List<_LeftOpen> openTasks;
+
+  @override
+  State<_HoldDialog> createState() => _HoldDialogState();
+}
+
+class _HoldDialogState extends State<_HoldDialog> {
+  PunchMonthSummary? _month;
+  LeaveBalance? _leave;
+  bool _loading = true;
+  String? _error;
+
+  _PersonDay get row => widget.row;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month);
+    final end = DateTime(now.year, now.month + 1);
+    final id = row.employeeId.trim().toUpperCase();
+    final marks = await OfficeDirectory.punches(start, end);
+    final statuses = await OfficeDirectory.statuses(start, end);
+    final balances = await LeaveDirectory.storedBalances();
+    if (!mounted) return;
+    if (marks == null) {
+      setState(() {
+        _loading = false;
+        _error = 'This month was not loaded.';
+      });
+      return;
+    }
+    LeaveBalance? leave;
+    if (balances != null) {
+      for (final item in balances) {
+        if (item.employeeId == id) {
+          leave = item;
+          break;
+        }
+      }
+    }
+    setState(() {
+      _loading = false;
+      _error = null;
+      _leave = leave;
+      _month = punchMonthOf(
+        month: start,
+        now: now,
+        marks: [
+          for (final mark in marks)
+            if (mark.employeeId.trim().toUpperCase() == id) mark,
+        ],
+        statuses: [
+          for (final status in statuses)
+            if (status.employeeId.trim().toUpperCase() == id) status,
+        ],
+      );
+    });
+  }
+
+  String get _todayLabel {
+    if (row.mockLocation) return 'Mock location';
+    if (row.leftPending) return 'Left with open tasks';
+    if (row.late) return 'Late';
+    if (row.punchedIn) return 'Punched in';
+    if (row.away) return _coverLabel(row.cover) ?? 'Away';
+    if (row.punchedOut) return 'Punched out';
+    if (row.blocked) return 'Blocked';
+    return 'Absent';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final lateBy = row.late && row.shifts.isNotEmpty
+        ? _lateByLabel(row.shifts.first.start)
+        : null;
+    final todayWorked = OfficeDirectory.worked(row.shifts, now);
     final actions = <Widget>[
       if (row.absent && !row.away)
         _HoldChip(
@@ -1489,85 +1655,537 @@ class _HoldDialog extends StatelessWidget {
           onTap: () => Navigator.of(context).pop(_HoldAction.unrestrict),
         ),
     ];
-    return Dialog(
-      backgroundColor: AlphaColors.black,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: const BorderSide(color: AlphaColors.line),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AlphaColors.ink,
-                      border: Border.all(color: AlphaColors.line),
-                    ),
-                    child: Text(
-                      initialsOf(row.name),
-                      style: AlphaType.mark(12, tracking: 0.6),
-                    ),
+    final month = _month;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 18, 14, 22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: AlphaColors.white,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          row.name,
-                          style: AlphaType.body(17, weight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          row.employeeId,
-                          style: AlphaType.body(13, color: AlphaColors.mute),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'ACTIONS',
-                style: AlphaType.mark(
-                  10,
-                  color: AlphaColors.mute,
-                  tracking: 1.6,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Wrap(spacing: 8, runSpacing: 8, children: actions),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
                   child: Text(
-                    'CANCEL',
+                    initialsOf(row.name),
                     style: AlphaType.mark(
                       12,
-                      color: AlphaColors.mute,
-                      tracking: 1.2,
+                      tracking: 0.6,
+                      color: AlphaColors.black,
                     ),
                   ),
                 ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AlphaDisplayText(
+                        row.name,
+                        size: 30,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        [
+                          row.employeeId,
+                          if (row.department.trim().isNotEmpty) row.department,
+                        ].join('  ·  '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AlphaType.body(13, color: AlphaColors.mute),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, color: AlphaColors.white),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: AlphaColors.line),
+            const SizedBox(height: 16),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(right: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TODAY',
+                      style: AlphaType.mark(
+                        10,
+                        color: AlphaColors.mute,
+                        tracking: 1.6,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _HoldPanel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _todayLabel,
+                            style: AlphaType.body(
+                              16,
+                              weight: FontWeight.w700,
+                              color: row.late || row.mockLocation
+                                  ? AlphaColors.warning
+                                  : AlphaColors.white,
+                            ),
+                          ),
+                          if (lateBy != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              lateBy,
+                              style: AlphaType.body(
+                                13,
+                                color: AlphaColors.warning,
+                              ),
+                            ),
+                          ],
+                          if (row.shifts.isEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _coverLabel(row.cover) ?? 'No punch yet',
+                              style: AlphaType.body(
+                                13,
+                                color: row.cover == null
+                                    ? AlphaColors.mute
+                                    : _coverGreen,
+                              ),
+                            ),
+                          ] else ...[
+                            const SizedBox(height: 12),
+                            for (var i = 0; i < row.shifts.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  _TimeCell(
+                                    label: 'IN',
+                                    value: formatHm(row.shifts[i].start),
+                                    warn: row.late && i == 0,
+                                  ),
+                                  const SizedBox(width: 18),
+                                  _TimeCell(
+                                    label: 'OUT',
+                                    value: row.shifts[i].end == null
+                                        ? 'Still in'
+                                        : formatHm(row.shifts[i].end!),
+                                    live: row.shifts[i].end == null,
+                                  ),
+                                ],
+                              ),
+                              if (_punchedBy(row.shifts[i].note) != null) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  _punchedBy(row.shifts[i].note)!,
+                                  style: AlphaType.body(
+                                    12,
+                                    color: AlphaColors.mute,
+                                    weight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ],
+                            const SizedBox(height: 10),
+                            Text(
+                              'Worked ${formatHours(todayWorked)}',
+                              style: AlphaType.body(
+                                13,
+                                color: AlphaColors.mist,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'THIS MONTH  ·  ${monthShort(now)} ${now.year}',
+                      style: AlphaType.mark(
+                        10,
+                        color: AlphaColors.mute,
+                        tracking: 1.6,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 18),
+                        child: Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              color: AlphaColors.white,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (_error != null)
+                      Text(
+                        _error!,
+                        style: AlphaType.body(13, color: AlphaColors.mist),
+                      )
+                    else if (month != null) ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _MonthStat(
+                            label: 'Present',
+                            value: '${month.present}',
+                          ),
+                          _MonthStat(
+                            label: 'Late',
+                            value: '${month.late}',
+                            hot: month.late > 0,
+                          ),
+                          _MonthStat(
+                            label: 'Absent',
+                            value: '${month.absent}',
+                            hot: month.absent > 0,
+                          ),
+                          _MonthStat(label: 'Leave', value: '${month.leave}'),
+                          _MonthStat(label: 'WFH', value: '${month.wfh}'),
+                          _MonthStat(
+                            label: 'Hours',
+                            value: formatHours(month.worked),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _MonthStrip(days: month.days),
+                      if (month.lateDays.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Text(
+                          'LATE DAYS',
+                          style: AlphaType.mark(
+                            10,
+                            color: AlphaColors.mute,
+                            tracking: 1.6,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final day in month.lateDays)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              [
+                                '${day.day.day} ${monthShort(day.day)}',
+                                if (day.firstIn != null) formatHm(day.firstIn!),
+                                if (day.firstIn != null)
+                                  _lateByLabel(day.firstIn!),
+                              ].join('  ·  '),
+                              style: AlphaType.body(
+                                13,
+                                color: AlphaColors.warning,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ],
+                    if (_leave != null) ...[
+                      const SizedBox(height: 18),
+                      Text(
+                        'LEAVE LEFT',
+                        style: AlphaType.mark(
+                          10,
+                          color: AlphaColors.mute,
+                          tracking: 1.6,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _MonthStat(
+                            label: 'Casual',
+                            value:
+                                '${_leave!.casualLeft} / ${_leave!.casualTotal}',
+                          ),
+                          _MonthStat(
+                            label: 'Medical',
+                            value:
+                                '${_leave!.medicalLeft} / ${_leave!.medicalTotal}',
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    Text(
+                      'ACCOUNT',
+                      style: AlphaType.mark(
+                        10,
+                        color: AlphaColors.mute,
+                        tracking: 1.6,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _HoldPanel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _AccountLine(
+                            label: 'Department',
+                            value: row.department.trim().isEmpty
+                                ? 'Not set'
+                                : row.department,
+                          ),
+                          _AccountLine(
+                            label: 'Sign in',
+                            value: row.blocked ? 'Blocked' : 'Open',
+                            hot: row.blocked,
+                          ),
+                          _AccountLine(
+                            label: 'Device',
+                            value: row.deviceLocked
+                                ? 'Locked to one device'
+                                : 'Not locked',
+                          ),
+                          _AccountLine(
+                            label: 'Location',
+                            value: row.mockLocation
+                                ? 'Mock location'
+                                : 'Normal',
+                            hot: row.mockLocation,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (widget.openTasks.isNotEmpty) ...[
+                      const SizedBox(height: 18),
+                      Text(
+                        'OPEN TASKS TODAY',
+                        style: AlphaType.mark(
+                          10,
+                          color: AlphaColors.mute,
+                          tracking: 1.6,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _HoldPanel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var i = 0; i < widget.openTasks.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 12),
+                              Text(
+                                widget.openTasks[i].title,
+                                style: AlphaType.body(
+                                  14,
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                widget.openTasks[i].reason == null ||
+                                        widget.openTasks[i].reason!
+                                            .trim()
+                                            .isEmpty
+                                    ? 'No reason given.'
+                                    : widget.openTasks[i].reason!,
+                                style: AlphaType.body(
+                                  13,
+                                  color: AlphaColors.mist,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    Text(
+                      'ACTIONS',
+                      style: AlphaType.mark(
+                        10,
+                        color: AlphaColors.mute,
+                        tracking: 1.6,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(spacing: 8, runSpacing: 8, children: actions),
+                    const SizedBox(height: 8),
+                  ],
+                ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+class _HoldPanel extends StatelessWidget {
+  const _HoldPanel({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: AlphaColors.panel,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AlphaColors.line),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _MonthStat extends StatelessWidget {
+  const _MonthStat({
+    required this.label,
+    required this.value,
+    this.hot = false,
+  });
+
+  final String label;
+  final String value;
+  final bool hot;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 92,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AlphaColors.panel,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: hot
+              ? AlphaColors.warning.withValues(alpha: 0.7)
+              : AlphaColors.line,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label.toUpperCase(),
+            style: AlphaType.mark(9, color: AlphaColors.mute, tracking: 1.1),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            value,
+            style: AlphaType.figures(
+              16,
+              color: hot ? AlphaColors.warning : AlphaColors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MonthStrip extends StatelessWidget {
+  const _MonthStrip({required this.days});
+
+  final List<PunchMonthDay> days;
+
+  Color _color(PunchMonthMark? mark) {
+    return switch (mark) {
+      PunchMonthMark.present => _coverGreen,
+      PunchMonthMark.late => AlphaColors.warning,
+      PunchMonthMark.absent => AlphaColors.warning,
+      PunchMonthMark.leave => _coverGreen,
+      PunchMonthMark.wfh => _coverGreen,
+      null => AlphaColors.ghost,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (final day in days)
+          Tooltip(
+            message: [
+              '${day.day.day} ${monthShort(day.day)}',
+              switch (day.mark) {
+                PunchMonthMark.present => 'Present',
+                PunchMonthMark.late => 'Late',
+                PunchMonthMark.absent => 'Absent',
+                PunchMonthMark.leave => 'Leave',
+                PunchMonthMark.wfh => 'Work from home',
+                null => 'No mark',
+              },
+            ].join('  ·  '),
+            child: Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: AlphaColors.ink,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AlphaColors.line),
+              ),
+              child: Text(
+                '${day.day.day}',
+                style: AlphaType.figures(11, color: _color(day.mark)),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _AccountLine extends StatelessWidget {
+  const _AccountLine({
+    required this.label,
+    required this.value,
+    this.hot = false,
+  });
+
+  final String label;
+  final String value;
+  final bool hot;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 92,
+            child: Text(
+              label,
+              style: AlphaType.body(13, color: AlphaColors.mute),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: AlphaType.body(
+                13,
+                weight: FontWeight.w700,
+                color: hot ? AlphaColors.warning : AlphaColors.white,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -7,6 +7,7 @@ import '../../../data/firestore/office_directory.dart';
 import '../../../data/firestore/task_directory.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/sheets.dart';
@@ -68,11 +69,12 @@ class TasksView extends StatefulWidget {
   State<TasksView> createState() => _TasksViewState();
 }
 
-class _TasksViewState extends State<TasksView> {
+class _TasksViewState extends State<TasksView> with ReloadOnRefresh {
   /// Tasks this person gave to someone else.
   List<OfficeTask> _given = const [];
   bool _showClosedGiven = false;
   final _dailyTasks = GlobalKey<ProjectDailyTasksState>();
+  DateTime _day = dateOnly(DateTime.now());
 
   @override
   void initState() {
@@ -105,8 +107,15 @@ class _TasksViewState extends State<TasksView> {
 
   Future<void> _refresh() async {
     final session = SessionScope.of(context);
-    await Future.wait([session.reloadTasks(), _loadGiven()]);
+    await Future.wait([
+      session.reloadTasks(),
+      _loadGiven(),
+      _dailyTasks.currentState?.reload() ?? Future<void>.value(),
+    ]);
   }
+
+  @override
+  Future<void> reloadView() => _refresh();
 
   @override
   Widget build(BuildContext context) {
@@ -123,6 +132,8 @@ class _TasksViewState extends State<TasksView> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(24, 12, 24, 14),
                     child: _TasksHeader(
+                      day: _day,
+                      onDay: (day) => setState(() => _day = dateOnly(day)),
                       onCopy: () => _dailyTasks.currentState?.copyVisible(),
                     ),
                   ),
@@ -137,7 +148,9 @@ class _TasksViewState extends State<TasksView> {
                       padding: const EdgeInsets.fromLTRB(24, 16, 24, 96),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [ProjectDailyTasks(key: _dailyTasks)],
+                        children: [
+                          ProjectDailyTasks(key: _dailyTasks, day: _day),
+                        ],
                       ),
                     ),
                   ),
@@ -199,13 +212,18 @@ class _MockBlockedTasks extends StatelessWidget {
 }
 
 class _TasksHeader extends StatelessWidget {
-  const _TasksHeader({required this.onCopy});
+  const _TasksHeader({
+    required this.day,
+    required this.onDay,
+    required this.onCopy,
+  });
 
+  final DateTime day;
+  final ValueChanged<DateTime> onDay;
   final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -214,7 +232,7 @@ class _TasksHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${weekdayShort(now)}  ·  ${now.day} ${monthShort(now)}',
+                '${weekdayShort(day)}  ·  ${day.day} ${monthShort(day)}',
                 style: AlphaType.mark(11, color: AlphaColors.mist, tracking: 2),
               ),
               const SizedBox(height: 2),
@@ -222,6 +240,7 @@ class _TasksHeader extends StatelessWidget {
             ],
           ),
         ),
+        TaskDaySwitcher(day: day, onChanged: onDay),
         IconButton(
           tooltip: 'Copy tasks',
           onPressed: onCopy,
@@ -536,10 +555,10 @@ class _UserFilterPageState extends State<_UserFilterPage> {
                 children: [
                   _UserBack(onTap: _goBack),
                   const SizedBox(height: 12),
-                  Text(
+                  AlphaDisplayText(
                     _title(),
+                    size: 40,
                     textAlign: TextAlign.left,
-                    style: AlphaType.display(40),
                   ),
                   if (chosen) ...[
                     const SizedBox(height: 18),
@@ -790,7 +809,7 @@ class _ReadTask extends StatelessWidget {
             style: AlphaType.mark(11, color: AlphaColors.mist, tracking: 2),
           ),
           const SizedBox(height: 8),
-          Text(task.title, style: AlphaType.display(34)),
+          AlphaDisplayText(task.title, size: 34),
           const SizedBox(height: 16),
           Text(person, style: AlphaType.body(16, weight: FontWeight.w700)),
           if (task.project != null && task.project!.trim().isNotEmpty) ...[
@@ -1464,7 +1483,7 @@ class _TaskDetail extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          Text(current.title, style: AlphaType.display(34)),
+          AlphaDisplayText(current.title, size: 34),
           if (_leadOwnLine(context, current.assignedBy) != null) ...[
             const SizedBox(height: 10),
             _AssignedBy(current.assignedBy),

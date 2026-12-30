@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app_const.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
+import '../../../data/firestore/app_const_directory.dart';
 import '../../core/session_scope.dart';
 
 class DepartmentView extends StatefulWidget {
@@ -13,9 +15,15 @@ class DepartmentView extends StatefulWidget {
   State<DepartmentView> createState() => _DepartmentViewState();
 }
 
-class _DepartmentViewState extends State<DepartmentView> {
+class _DepartmentViewState extends State<DepartmentView> with ReloadOnRefresh {
   String? _saving;
   String? _error;
+
+  @override
+  Future<void> reloadView() async {
+    await AppConstDirectory.ensure();
+    if (mounted) setState(() {});
+  }
 
   Future<void> _choose(String name) async {
     if (_saving != null) return;

@@ -63,6 +63,18 @@ abstract final class AlphaType {
     );
   }
 
+  /// Sinoreta maps every digit to a “personal use” watermark. Letters stay in
+  /// that face; numbers are drawn in Manrope.
+  static List<({String text, bool digits})> displayRuns(String text) {
+    return [
+      for (final match in RegExp(r'\d+|\D+').allMatches(text))
+        (
+          text: match.group(0)!,
+          digits: RegExp(r'^\d+$').hasMatch(match.group(0)!),
+        ),
+    ];
+  }
+
   static TextStyle body(
     double size, {
     Color color = AlphaColors.white,
@@ -78,6 +90,50 @@ abstract final class AlphaType {
       letterSpacing: tracking,
       color: color,
       decoration: TextDecoration.none,
+    );
+  }
+}
+
+/// A display title that can contain numbers, such as a project or task name.
+class AlphaDisplayText extends StatelessWidget {
+  const AlphaDisplayText(
+    this.text, {
+    super.key,
+    required this.size,
+    this.color = AlphaColors.white,
+    this.height = 0.98,
+    this.maxLines,
+    this.overflow,
+    this.textAlign,
+  });
+
+  final String text;
+  final double size;
+  final Color color;
+  final double height;
+  final int? maxLines;
+  final TextOverflow? overflow;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final display = AlphaType.display(size, color: color, height: height);
+    final digits = display.copyWith(
+      fontFamily: 'Manrope',
+      fontWeight: FontWeight.w600,
+      height: 1,
+    );
+    return Text.rich(
+      TextSpan(
+        style: display,
+        children: [
+          for (final run in AlphaType.displayRuns(text))
+            TextSpan(text: run.text, style: run.digits ? digits : null),
+        ],
+      ),
+      maxLines: maxLines,
+      overflow: overflow ?? TextOverflow.clip,
+      textAlign: textAlign,
     );
   }
 }

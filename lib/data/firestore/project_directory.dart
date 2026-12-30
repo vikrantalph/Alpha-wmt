@@ -382,6 +382,73 @@ abstract final class ProjectDirectory {
     });
   }
 
+  /// Removes [project] and the project tasks and board data that belong to it.
+  static Future<void> removeProject(ProjectRecord project) async {
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(_projects);
+      final data = snapshot.data() ?? const <String, dynamic>{};
+
+      bool sameProject(Map item) {
+        final current = ProjectRecord.fromMap(item);
+        if (project.id.isNotEmpty) return current.id == project.id;
+        return current.id.isEmpty &&
+            current.name.trim().toLowerCase() ==
+                project.name.trim().toLowerCase();
+      }
+
+      final removedTaskIds = <String>{};
+      bool taskBelongs(Map item) {
+        final projectId = item['project_id']?.toString() ?? '';
+        final name = item['project']?.toString().trim().toLowerCase() ?? '';
+        final belongs = project.id.isNotEmpty && projectId.isNotEmpty
+            ? projectId == project.id
+            : name == project.name.trim().toLowerCase();
+        if (!belongs) return false;
+        final id = item['id']?.toString() ?? '';
+        if (id.isNotEmpty) removedTaskIds.add(id);
+        return true;
+      }
+
+      bool boardBelongs(Map item) {
+        final taskId = item['project_task_id']?.toString() ?? '';
+        if (taskId.isNotEmpty && removedTaskIds.contains(taskId)) return true;
+        final name = item['project']?.toString().trim().toLowerCase() ?? '';
+        return name.isNotEmpty &&
+            name == project.name.trim().toLowerCase();
+      }
+
+      List<Map<String, Object?>> kept(Object? raw, bool Function(Map) drop) {
+        return [
+          if (raw is List)
+            for (final item in raw)
+              if (item is Map && !drop(item)) Map<String, Object?>.from(item),
+        ];
+      }
+
+      final records = kept(data['records'], sameProject);
+      // Collect task ids before filtering board rows.
+      kept(data['project_tasks'], taskBelongs);
+      transaction.set(_projects, {
+        'projects': [
+          for (final name in AppConst.projectNamesOf(data['projects']))
+            if (name.toLowerCase() != project.name.trim().toLowerCase()) name,
+        ],
+        'records': records,
+        'project_tasks': kept(data['project_tasks'], taskBelongs),
+        'task_manager_items': kept(data['task_manager_items'], boardBelongs),
+        'task_manager_history': kept(data['task_manager_history'], boardBelongs),
+        'task_manager_column_tags': kept(
+          data['task_manager_column_tags'],
+          boardBelongs,
+        ),
+      }, SetOptions(merge: true));
+    });
+    AppConst.pageProjects = [
+      for (final name in AppConst.pageProjects)
+        if (name.toLowerCase() != project.name.trim().toLowerCase()) name,
+    ];
+  }
+
   /// The project most recently saved by an edit.
   static ProjectRecord? lastUpdated;
 

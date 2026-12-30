@@ -2,6 +2,24 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'project_directory.dart';
 
+/// Reads a stored task date from a timestamp, a date, or an ISO string.
+DateTime? readStoredDate(Object? raw) {
+  if (raw == null) return null;
+  if (raw is DateTime) return raw;
+  if (raw is Timestamp) return raw.toDate();
+  final text = raw.toString().trim();
+  if (text.isEmpty || text == 'null') return null;
+  return DateTime.tryParse(text);
+}
+
+/// Saves a task day without a time, so the calendar day stays the same.
+String storedDateStamp(DateTime value) {
+  final local = value.toLocal();
+  final month = local.month.toString().padLeft(2, '0');
+  final day = local.day.toString().padLeft(2, '0');
+  return '${local.year}-$month-$day';
+}
+
 class ProjectTeamMember {
   const ProjectTeamMember({required this.id, required this.name});
 
@@ -54,8 +72,8 @@ class ProjectTask {
     'project_id': projectId,
     'project': project,
     'heading': heading,
-    'start_date': startDate.toIso8601String(),
-    'end_date': endDate.toIso8601String(),
+    'start_date': storedDateStamp(startDate),
+    'end_date': storedDateStamp(endDate),
     'description': description,
     'status': active ? 'active' : 'inactive',
     'teams': teams,
@@ -67,7 +85,7 @@ class ProjectTask {
     if (raw is! Map) return null;
     final heading = raw['heading']?.toString().trim() ?? '';
     if (heading.isEmpty) return null;
-    final start = DateTime.tryParse('${raw['start_date']}') ?? DateTime.now();
+    final start = readStoredDate(raw['start_date']) ?? DateTime.now();
     final members = raw['team_members'];
     final teams = raw['teams'];
     return ProjectTask(
@@ -76,7 +94,7 @@ class ProjectTask {
       project: raw['project']?.toString() ?? '',
       heading: heading,
       startDate: start,
-      endDate: DateTime.tryParse('${raw['end_date']}') ?? start,
+      endDate: readStoredDate(raw['end_date']) ?? start,
       description: raw['description']?.toString() ?? '',
       active: raw['status']?.toString() != 'inactive',
       teams: [
@@ -189,6 +207,58 @@ abstract final class ProjectTaskDirectory {
       if (!replaced) tasks.add(task.toMap());
       transaction.set(_projects, {
         'project_tasks': tasks,
+      }, SetOptions(merge: true));
+    });
+  }
+
+  /// Removes [task] and the board cards, history, and column tags that belong
+  /// to it.
+  static Future<void> remove(ProjectTask task) async {
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(_projects);
+      final data = snapshot.data() ?? const <String, dynamic>{};
+
+      bool sameProjectTask(Map item) {
+        final current = ProjectTask.fromMap(item);
+        if (current == null) return false;
+        final sameId = task.id.isNotEmpty && current.id == task.id;
+        final sameLegacy =
+            task.id.isEmpty &&
+            current.id.isEmpty &&
+            current.heading == task.heading &&
+            current.project == task.project &&
+            current.createdAt == task.createdAt;
+        return sameId || sameLegacy;
+      }
+
+      bool boardBelongs(Map item) {
+        final id = item['project_task_id']?.toString() ?? '';
+        if (task.id.isNotEmpty && id.isNotEmpty) return id == task.id;
+        final heading = item['project_task']?.toString().trim().toLowerCase();
+        final project = item['project']?.toString().trim().toLowerCase();
+        return heading == task.heading.trim().toLowerCase() &&
+            project == task.project.trim().toLowerCase();
+      }
+
+      List<Map<String, Object?>> kept(Object? raw, bool Function(Map) drop) {
+        return [
+          if (raw is List)
+            for (final item in raw)
+              if (item is Map && !drop(item)) Map<String, Object?>.from(item),
+        ];
+      }
+
+      transaction.set(_projects, {
+        'project_tasks': kept(data['project_tasks'], sameProjectTask),
+        'task_manager_items': kept(data['task_manager_items'], boardBelongs),
+        'task_manager_history': kept(
+          data['task_manager_history'],
+          boardBelongs,
+        ),
+        'task_manager_column_tags': kept(
+          data['task_manager_column_tags'],
+          boardBelongs,
+        ),
       }, SetOptions(merge: true));
     });
   }

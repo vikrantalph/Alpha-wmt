@@ -205,9 +205,12 @@ class UserDirectory {
           'is_superuser': FieldValue.delete(),
           'area_coverage': FieldValue.delete(),
         }, SetOptions(merge: true));
-        return;
+      } else {
+        await ref.set({...profile, 'created_at': FieldValue.serverTimestamp()});
       }
-      await ref.set({...profile, 'created_at': FieldValue.serverTimestamp()});
+      if (hasToken) {
+        await releaseFcmToken(employeeId: account.employeeId, token: token);
+      }
     } on Object catch (error, stack) {
       debugPrint('User was not saved: $error\n$stack');
     }
@@ -229,8 +232,66 @@ class UserDirectory {
       await _users.doc(id).set({
         software ? 'fcm_token_software' : 'fcm_token': fcm,
       }, SetOptions(merge: true));
+      await releaseFcmToken(employeeId: id, token: fcm);
     } on Object catch (error, stack) {
       debugPrint('FCM token was not saved: $error\n$stack');
+    }
+  }
+
+  /// Removes [token] from [employeeId] when that document still holds it.
+  static Future<void> clearFcmToken({
+    required String employeeId,
+    required String token,
+    bool software = false,
+  }) async {
+    final id = employeeId.trim();
+    final fcm = token.trim();
+    if (id.isEmpty || fcm.isEmpty) return;
+    final field = software ? 'fcm_token_software' : 'fcm_token';
+    try {
+      final ref = _users.doc(id);
+      final current = (await ref.get()).data()?[field]?.toString().trim() ?? '';
+      if (current != fcm) return;
+      await ref.set({field: FieldValue.delete()}, SetOptions(merge: true));
+    } on Object catch (error, stack) {
+      debugPrint('FCM token was not cleared: $error\n$stack');
+    }
+  }
+
+  /// A device token belongs to one signed-in person. Older logins on the
+  /// same Mac or phone must not keep receiving that person's alerts.
+  static Future<void> releaseFcmToken({
+    required String employeeId,
+    required String token,
+  }) async {
+    final id = employeeId.trim().toUpperCase();
+    final fcm = token.trim();
+    if (id.isEmpty || fcm.isEmpty) return;
+    try {
+      final users = await _users.get();
+      final batch = FirebaseFirestore.instance.batch();
+      var writes = 0;
+      for (final doc in users.docs) {
+        final data = doc.data();
+        final owner = (data['employee_id']?.toString() ?? doc.id)
+            .trim()
+            .toUpperCase();
+        final docId = doc.id.trim().toUpperCase();
+        if (owner == id || docId == id) continue;
+        final updates = <String, Object?>{};
+        if ((data['fcm_token']?.toString().trim() ?? '') == fcm) {
+          updates['fcm_token'] = FieldValue.delete();
+        }
+        if ((data['fcm_token_software']?.toString().trim() ?? '') == fcm) {
+          updates['fcm_token_software'] = FieldValue.delete();
+        }
+        if (updates.isEmpty) continue;
+        batch.set(doc.reference, updates, SetOptions(merge: true));
+        writes += 1;
+      }
+      if (writes > 0) await batch.commit();
+    } on Object catch (error, stack) {
+      debugPrint('Old FCM tokens were not released: $error\n$stack');
     }
   }
 

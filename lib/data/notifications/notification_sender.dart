@@ -22,8 +22,8 @@ import 'chat_notice.dart';
 /// both tokens are notified.
 ///
 /// A chat message is sent to the phone when Message is on, unless that same
-/// conversation is open in the Windows or macOS app. Software still receives
-/// chat unless that conversation is open. Phones do not offer chat.
+/// conversation is open on the phone or in the Windows or macOS app. Software
+/// still receives chat unless that conversation is open.
 /// `notify_messages` turns chat pushes off on the phone only.
 /// Admin recipients ignore the phone notification toggles.
 class NotificationSender {

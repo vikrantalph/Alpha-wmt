@@ -11,7 +11,7 @@ void main() {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
     AppConst.softwareVersion = '1.0.1';
-    addTearDown(() => AppConst.softwareVersion = '1.0.0');
+    addTearDown(() => AppConst.softwareVersion = '');
 
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
@@ -25,7 +25,7 @@ void main() {
     expect(find.text('Update'), findsOneWidget);
     expect(find.text('DOWNLOAD'), findsOneWidget);
     expect(find.text('This software'), findsOneWidget);
-    expect(find.text('1.0.0'), findsOneWidget);
+    expect(find.text(AppConst.installedSoftwareVersion), findsOneWidget);
     expect(find.text('Required'), findsOneWidget);
     expect(find.text('1.0.1'), findsOneWidget);
 

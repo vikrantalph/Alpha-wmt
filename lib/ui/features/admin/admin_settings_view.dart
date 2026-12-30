@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app_const.dart';
 import '../../../data/firestore/app_const_directory.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/sign_out_button.dart';
@@ -21,7 +22,8 @@ class AdminSettingsView extends StatefulWidget {
   State<AdminSettingsView> createState() => _AdminSettingsViewState();
 }
 
-class _AdminSettingsViewState extends State<AdminSettingsView> {
+class _AdminSettingsViewState extends State<AdminSettingsView>
+    with ReloadOnRefresh {
   _StudioTab _tab = _StudioTab.settings;
   late int _startHour;
   late int _startMinute;
@@ -55,6 +57,26 @@ class _AdminSettingsViewState extends State<AdminSettingsView> {
           : AppConst.softwareVersion,
     );
     _adminIds = [...AppConst.adminIds];
+  }
+
+  @override
+  Future<void> reloadView() async {
+    await AppConstDirectory.ensure();
+    if (!mounted) return;
+    setState(() {
+      _startHour = AppConst.companyStartHour;
+      _startMinute = AppConst.companyStartMinute;
+      _endHour = AppConst.companyEndHour;
+      _endMinute = AppConst.companyEndMinute;
+      _bufferMinutes = AppConst.punchBufferMinutes.clamp(0, 60).toInt();
+      _coverage.text = AppConst.allowedMeters.toStringAsFixed(0);
+      _password.text = AppConst.adminPassword;
+      _version.text = AppConst.requiredVersion;
+      _softwareVersion.text = AppConst.softwareVersion.trim().isEmpty
+          ? AppConst.installedSoftwareVersion
+          : AppConst.softwareVersion;
+      _adminIds = [...AppConst.adminIds];
+    });
   }
 
   @override

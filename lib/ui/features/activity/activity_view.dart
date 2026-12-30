@@ -1,11 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/firestore/activity_log.dart';
 import '../../../data/notifications/task_chat_link.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/motion.dart';
@@ -23,7 +23,7 @@ class ActivityView extends StatefulWidget {
   State<ActivityView> createState() => _ActivityViewState();
 }
 
-class _ActivityViewState extends State<ActivityView> {
+class _ActivityViewState extends State<ActivityView> with ReloadOnRefresh {
   List<Activity> _items = const [];
   _Show _show = _Show.all;
   bool _loading = true;
@@ -46,6 +46,9 @@ class _ActivityViewState extends State<ActivityView> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
+
+  @override
+  Future<void> reloadView() => _load();
 
   Future<void> _load() async {
     final session = SessionScope.of(context);
@@ -323,22 +326,7 @@ class _ActivityViewState extends State<ActivityView> {
           ActivityKind.comment ||
           ActivityKind.mention:
         if (item.ref.startsWith(chatRef)) {
-          final desktop =
-              defaultTargetPlatform == TargetPlatform.macOS ||
-              defaultTargetPlatform == TargetPlatform.windows;
-          if (desktop) {
-            session.openChatRoom(item.ref.substring(chatRef.length));
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: AlphaColors.ink,
-              content: Text(
-                'Chat opens in the desktop app.',
-                style: AlphaType.body(14),
-              ),
-            ),
-          );
+          session.openChatRoom(item.ref.substring(chatRef.length));
           return;
         }
         final onCommenter =

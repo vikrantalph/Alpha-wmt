@@ -30,19 +30,24 @@ void main() {
     expect(send.software, isFalse);
   });
 
-  test('phone session does not count as that chat being open', () {
+  test('same chat open on the phone skips phone and software', () {
     final sessions = [session(platform: 'phone', open: true, room: 'dm_me')];
-    expect(ChatNotice.roomOpen(sessions: sessions, roomId: 'dm_me'), isFalse);
+    expect(ChatNotice.roomOpen(sessions: sessions, roomId: 'dm_me'), isTrue);
     final send = ChatNotice.targets(
       chat: true,
       notifyEnabled: true,
       notifyMessages: true,
-      roomOpen: false,
+      roomOpen: true,
       phoneOpen: true,
       softwareOpen: false,
     );
-    expect(send.phone, isTrue);
-    expect(send.software, isTrue);
+    expect(send.phone, isFalse);
+    expect(send.software, isFalse);
+  });
+
+  test('phone chat list does not count as that conversation being open', () {
+    final sessions = [session(platform: 'phone', open: true)];
+    expect(ChatNotice.roomOpen(sessions: sessions, roomId: 'dm_me'), isFalse);
   });
 
   test('another chat open still notifies', () {

@@ -7,6 +7,7 @@ import '../../app_const.dart';
 import '../firestore/activity_log.dart';
 import '../firestore/app_const_directory.dart';
 import 'agency_push.dart';
+import 'studio_alerts.dart';
 import 'task_chat_link.dart';
 
 /// While the Windows or Mac app is running, new activity is shown as a local
@@ -32,6 +33,7 @@ class WindowsActivityAlerts {
     if (_watch != null && _employee == id) return;
     await stop();
     _employee = id;
+    StudioAlerts.activityWatching = true;
     if (AppConst.adminIds.isEmpty) {
       await AppConstDirectory.ensure();
     }
@@ -69,6 +71,7 @@ class WindowsActivityAlerts {
     _employee = '';
     _seen.clear();
     _ready = false;
+    StudioAlerts.activityWatching = false;
   }
 
   static Future<void> _show(String me, Map<String, dynamic> data) async {
@@ -109,6 +112,20 @@ class WindowsActivityAlerts {
       'leave' => 'Leave',
       _ => 'The Alpha Agency',
     };
-    await AgencyPush.showText(title: title, body: text);
+    await AgencyPush.showText(
+      title: title,
+      body: text,
+      kind: switch (kind) {
+        'punchIn' || 'punchOut' => 'punch',
+        'leave' => 'leave',
+        'taskAdded' ||
+        'taskAssigned' ||
+        'taskClosed' ||
+        'taskReopened' =>
+          'task',
+        _ => 'activity',
+      },
+      link: ref,
+    );
   }
 }

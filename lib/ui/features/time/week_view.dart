@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../domain/models/workforce.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import '../../core/widgets/sheets.dart';
@@ -18,7 +19,7 @@ class WeekView extends StatefulWidget {
 
 enum _CalendarPane { punch, task, team }
 
-class _WeekViewState extends State<WeekView> {
+class _WeekViewState extends State<WeekView> with ReloadOnRefresh {
   late DateTime _month;
   late DateTime _selected;
   _CalendarPane _pane = _CalendarPane.punch;
@@ -53,6 +54,14 @@ class _WeekViewState extends State<WeekView> {
       final session = SessionScope.of(context);
       session.reloadTasks();
     });
+  }
+
+  @override
+  Future<void> reloadView() async {
+    await _loadPunches();
+    if (_officeRequested) await _loadOffice();
+    if (!mounted) return;
+    await SessionScope.of(context).reloadTasks();
   }
 
   Future<void> _loadPunches() async {

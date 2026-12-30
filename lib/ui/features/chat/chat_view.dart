@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/chat/chat_directory.dart';
@@ -12,6 +13,7 @@ import '../../../data/firestore/activity_log.dart';
 import '../../../data/firestore/office_directory.dart';
 import '../../../domain/models/chat.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/format.dart';
 import '../../core/session_scope.dart';
 import 'chat_ai_pane.dart';
@@ -34,7 +36,7 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
-class _ChatViewState extends State<ChatView> {
+class _ChatViewState extends State<ChatView> with ReloadOnRefresh {
   final _text = TextEditingController();
   final _reply = TextEditingController();
   List<OfficePerson>? _people;
@@ -50,6 +52,9 @@ class _ChatViewState extends State<ChatView> {
   }
 
   ChatDirectory get desk => widget.desk;
+
+  @override
+  Future<void> reloadView() => desk.refresh();
 
   void _openLink(String url) {
     final address = url.toLowerCase().startsWith('www.') ? 'https://$url' : url;
@@ -218,7 +223,8 @@ class _ChatViewState extends State<ChatView> {
     if (!mounted) return;
     final picked = await showDialog<OfficePerson>(
       context: context,
-      builder: (context) => PeopleDialog(people: people, me: desk.me),
+      builder: (context) =>
+          PeopleDialog(people: people, me: desk.me, includeNotes: true),
     );
     if (picked == null) return;
     await desk.startDirect(employeeId: picked.employeeId, name: picked.name);
@@ -639,7 +645,9 @@ class _SidebarState extends State<_Sidebar> {
                       selected: room.id == desk.openId,
                       unread: desk.isUnread(room),
                       inThread: desk.unreadInThread(room),
-                      online: desk.online.contains(room.peerId),
+                      online:
+                          !isNotesRoomId(room.id) &&
+                          desk.online.contains(room.peerId),
                       onTap: () => desk.openRoom(room),
                     ),
                   if (directs.isEmpty)
@@ -710,12 +718,16 @@ class _SectionHeader extends StatelessWidget {
                     color: AlphaColors.mist,
                   ),
                   const SizedBox(width: 2),
-                  Text(
-                    label,
-                    style: AlphaType.body(
-                      14,
-                      color: AlphaColors.mist,
-                      weight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AlphaType.body(
+                        14,
+                        color: AlphaColors.mist,
+                        weight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -886,7 +898,10 @@ class _DropZoneState extends State<_DropZone> {
   @override
   Widget build(BuildContext context) {
     final onDrop = widget.onDrop;
-    if (onDrop == null) return widget.child;
+    final desktop =
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows;
+    if (onDrop == null || !desktop) return widget.child;
     return DropTarget(
       onDragEntered: (_) => setState(() => _over = true),
       onDragExited: (_) => setState(() => _over = false),
@@ -957,7 +972,8 @@ class _Conversation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final messages = desk.shownTop;
-    final online = desk.online.contains(room.peerId);
+    final notes = isNotesRoomId(room.id);
+    final online = !notes && desk.online.contains(room.peerId);
     return _DropZone(
       label: 'Drop to attach to ${room.title}',
       onDrop: desk.readOnly ? null : onDrop,
@@ -1010,7 +1026,11 @@ class _Conversation extends StatelessWidget {
                         )
                       else if (!room.isChannel)
                         Text(
-                          online ? 'Active' : 'Away',
+                          notes
+                              ? 'Only you'
+                              : online
+                              ? 'Active'
+                              : 'Away',
                           style: AlphaType.body(
                             12,
                             color: online
@@ -1329,6 +1349,9 @@ class _HistoryHead extends StatelessWidget {
                       'Only members and admins can see it.'
                 : room.isChannel
                 ? 'This is the very beginning of the # ${room.name} channel.'
+                : isNotesRoomId(room.id)
+                ? 'This is the beginning of My Notes. Messages here are saved '
+                      'on the server. Admins can review work chats.'
                 : owner != null
                 ? 'This is the very beginning of direct messages between '
                       '$owner and ${room.name}.'

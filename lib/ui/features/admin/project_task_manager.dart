@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../data/firestore/project_directory.dart';
@@ -7,6 +8,7 @@ import '../../../data/firestore/task_manager_directory.dart';
 import '../../../data/notifications/task_chat_link.dart';
 import '../../../data/notifications/task_notifications.dart';
 import '../../core/session_scope.dart';
+import '../../core/view_refresh.dart';
 import '../../core/alpha_theme.dart';
 import '../../core/format.dart';
 import '../../core/widgets/ai_markdown.dart';
@@ -82,6 +84,12 @@ Future<void> openTaskChatLink(BuildContext context, String link) async {
   }
 }
 
+bool get _software {
+  final platform = defaultTargetPlatform;
+  return platform == TargetPlatform.macOS ||
+      platform == TargetPlatform.windows;
+}
+
 /// Opens the task manager for [task] in a full-screen bottom sheet.
 /// Returns true when the task was changed.
 Future<bool> openProjectTaskManager(
@@ -95,7 +103,8 @@ Future<bool> openProjectTaskManager(
   final changed = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: false,
+    // A phone sheet otherwise draws under the status bar.
+    useSafeArea: !_software,
     backgroundColor: AlphaColors.black,
     barrierColor: Colors.black.withValues(alpha: 0.6),
     constraints: const BoxConstraints.expand(),
@@ -133,7 +142,8 @@ class ProjectTaskManager extends StatefulWidget {
   State<ProjectTaskManager> createState() => _ProjectTaskManagerState();
 }
 
-class _ProjectTaskManagerState extends State<ProjectTaskManager> {
+class _ProjectTaskManagerState extends State<ProjectTaskManager>
+    with ReloadOnRefresh {
   late ProjectTask _task = widget.task;
   bool _changed = false;
   bool _saving = false;
@@ -259,6 +269,20 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
     );
   }
 
+  @override
+  Future<void> reloadView() async {
+    final tasks = await ProjectTaskDirectory.loadFor(widget.project);
+    if (!mounted) return;
+    for (final task in tasks) {
+      final same = _task.id.isNotEmpty
+          ? task.id == _task.id
+          : task.heading == _task.heading && task.createdAt == _task.createdAt;
+      if (!same) continue;
+      setState(() => _task = task);
+      break;
+    }
+  }
+
   Future<void> _edit() async {
     final saved = await openProjectTaskForm(
       context,
@@ -331,9 +355,10 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
   Widget build(BuildContext context) {
     final task = _task;
     final days = task.endDate.difference(task.startDate).inDays + 1;
-    final compactHeader = MediaQuery.sizeOf(context).width < 620;
+    final phone = !_software;
+    final compactHeader = phone || MediaQuery.sizeOf(context).width < 620;
     final statusSwitch = SizedBox(
-      width: 230,
+      width: phone ? double.infinity : 230,
       child: Container(
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
@@ -402,7 +427,12 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                padding: EdgeInsets.fromLTRB(
+                  phone ? 16 : 20,
+                  phone ? 8 : 12,
+                  phone ? 12 : 20,
+                  phone ? 8 : 12,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -413,7 +443,7 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                           tooltip: 'Close',
                           onTap: () => Navigator.of(context).pop(_changed),
                         ),
-                        const SizedBox(width: 14),
+                        SizedBox(width: phone ? 10 : 14),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -431,7 +461,9 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                               const SizedBox(height: 2),
                               Text(
                                 'Task manager',
-                                style: AlphaType.display(32),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AlphaType.display(phone ? 24 : 32),
                               ),
                             ],
                           ),
@@ -449,14 +481,14 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                           ),
                         ],
                         if (widget.canManage && task.active) ...[
-                          const SizedBox(width: 12),
+                          SizedBox(width: phone ? 8 : 12),
                           _RoundButton(
                             icon: Icons.edit_outlined,
                             tooltip: 'Edit task',
                             onTap: _saving ? null : _edit,
                           ),
                         ],
-                        const SizedBox(width: 12),
+                        SizedBox(width: phone ? 8 : 12),
                         TaskChatButton(
                           key: _chatButton,
                           task: task,
@@ -480,12 +512,17 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
               const Divider(height: 1, color: AlphaColors.line),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                  padding: EdgeInsets.fromLTRB(
+                    phone ? 12 : 20,
+                    phone ? 12 : 16,
+                    phone ? 12 : 20,
+                    phone ? 12 : 16,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(22),
+                        padding: EdgeInsets.all(phone ? 16 : 22),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(24),
                           border: Border.all(color: AlphaColors.line),
@@ -546,7 +583,7 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 20),
+                            SizedBox(height: phone ? 14 : 20),
                             Text(
                               'PROJECT TASK',
                               style: AlphaType.mark(
@@ -556,13 +593,13 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                               ),
                             ),
                             const SizedBox(height: 6),
-                            Text(
+                            AlphaDisplayText(
                               task.heading,
-                              maxLines: 1,
+                              size: phone ? 26 : 38,
+                              maxLines: phone ? 2 : 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AlphaType.display(38),
                             ),
-                            const SizedBox(height: 18),
+                            SizedBox(height: phone ? 12 : 18),
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
@@ -582,7 +619,7 @@ class _ProjectTaskManagerState extends State<ProjectTaskManager> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 14),
+                      SizedBox(height: phone ? 10 : 14),
                       Expanded(
                         child: TaskManagerBoard(
                           key: ValueKey(
@@ -628,16 +665,19 @@ Future<void> _showTaskDialog(
     transitionDuration: const Duration(milliseconds: 240),
     pageBuilder: (context, animation, secondaryAnimation) {
       final size = MediaQuery.sizeOf(context);
+      final phone = !_software;
       return Align(
         alignment: Alignment.centerRight,
         child: SizedBox(
-          width: size.width / 2,
+          width: phone ? size.width : size.width / 2,
           height: size.height,
           child: Material(
             color: AlphaColors.black,
             child: DecoratedBox(
-              decoration: const BoxDecoration(
-                border: Border(left: BorderSide(color: AlphaColors.line)),
+              decoration: BoxDecoration(
+                border: phone
+                    ? null
+                    : const Border(left: BorderSide(color: AlphaColors.line)),
               ),
               child: SafeArea(
                 child: Padding(
@@ -959,14 +999,20 @@ class _StatusChoice extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 7),
-              AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 180),
-                style: AlphaType.body(
-                  14,
-                  weight: FontWeight.w700,
-                  color: color,
+              Flexible(
+                child: AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 180),
+                  style: AlphaType.body(
+                    14,
+                    weight: FontWeight.w700,
+                    color: color,
+                  ),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                child: Text(label),
               ),
             ],
           ),

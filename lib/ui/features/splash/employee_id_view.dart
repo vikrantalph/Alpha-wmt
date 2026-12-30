@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app_const.dart';
 import '../../../data/firestore/app_const_directory.dart';
 import '../../core/alpha_theme.dart';
+import '../../core/view_refresh.dart';
 import '../../core/widgets/brand_logo.dart';
 
 class _UpperCaseTextFormatter extends TextInputFormatter {
@@ -32,7 +33,7 @@ class EmployeeIdView extends StatefulWidget {
   State<EmployeeIdView> createState() => _EmployeeIdViewState();
 }
 
-class _EmployeeIdViewState extends State<EmployeeIdView> {
+class _EmployeeIdViewState extends State<EmployeeIdView> with ReloadOnRefresh {
   late final TextEditingController _code;
   final TextEditingController _password = TextEditingController();
   final FocusNode _passwordFocus = FocusNode();
@@ -64,6 +65,12 @@ class _EmployeeIdViewState extends State<EmployeeIdView> {
     _password.dispose();
     _passwordFocus.dispose();
     super.dispose();
+  }
+
+  @override
+  Future<void> reloadView() async {
+    await AppConstDirectory.ensure();
+    if (mounted) setState(() {});
   }
 
   void _hidePassword() {

@@ -14,6 +14,7 @@ import '../../data/firestore/user_directory.dart';
 import '../../data/local/session_store.dart';
 import '../../data/location/studio_location.dart';
 import '../../data/notifications/admin_alerts.dart';
+import '../../data/notifications/late_punch_alerts.dart';
 import '../../data/notifications/device_activity.dart';
 import '../../data/notifications/agency_push.dart';
 import '../../data/notifications/notify_prefs.dart';
@@ -380,6 +381,7 @@ class SessionController extends ChangeNotifier {
     _repository.promotePlannedTasks(now);
     await _readDepartment();
     bindStudioListeners();
+    unawaited(AgencyPush.publishWhenReady());
     await _loadActivitySeen();
     notifyListeners();
     return true;
@@ -436,6 +438,7 @@ class SessionController extends ChangeNotifier {
     }
     bindStudioListeners();
     alignReminders();
+    unawaited(AgencyPush.publishWhenReady());
     await _loadActivitySeen();
     notifyListeners();
     return null;
@@ -478,6 +481,7 @@ class SessionController extends ChangeNotifier {
     final id = account?.employeeId;
     if (account == null || id == null || id.isEmpty) {
       unawaited(AdminAlerts.stop());
+      unawaited(LatePunchAlerts.stop());
       unawaited(WindowsActivityAlerts.stop());
       unawaited(WindowsTaskAlerts.stop());
       unawaited(DeviceActivity.stop());
@@ -485,20 +489,27 @@ class SessionController extends ChangeNotifier {
       return;
     }
     unawaited(AdminAlerts.watch(id));
+    unawaited(LatePunchAlerts.watch(id));
     unawaited(WindowsActivityAlerts.watch(id));
     unawaited(WindowsTaskAlerts.watch(id));
     unawaited(DeviceActivity.start(id));
+    final current = chat;
+    if (current == null || current.me != chatKey(id)) {
+      current?.dispose();
+      chat = ChatDirectory(meId: id, meName: account.name)..start();
+    }
     final desktop =
         defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.windows;
     if (!desktop) {
-      _stopChat();
+      music?.dispose();
+      music = null;
+      videos?.dispose();
+      videos = null;
+      notifyListeners();
       return;
     }
-    final current = chat;
-    if (current != null && current.me == chatKey(id)) return;
-    current?.dispose();
-    chat = ChatDirectory(meId: id, meName: account.name)..start();
+    if (current != null && current.me == chatKey(id) && music != null) return;
     music?.dispose();
     videos?.dispose();
     music = MusicController(meId: id, myName: account.name);
@@ -516,12 +527,15 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    final employeeId = _repository.account?.employeeId ?? '';
     await AdminAlerts.stop();
+    await LatePunchAlerts.stop();
     await WindowsActivityAlerts.stop();
     await WindowsTaskAlerts.stop();
     await DeviceActivity.stop();
     _stopChat();
     await PunchReminders.clear();
+    if (employeeId.isNotEmpty) await AgencyPush.releaseDevice(employeeId);
     await _store.clearLogin();
     await AgencyPush.forget();
     _stopActivityPoll();
@@ -723,6 +737,16 @@ class SessionController extends ChangeNotifier {
       if (cover != null) return cover;
     }
     if (AppConst.punchInTooLate(now, employeeId: id ?? '')) {
+      final account = _repository.account;
+      if (account != null) {
+        unawaited(
+          LatePunchAlerts.request(
+            employeeId: account.employeeId,
+            name: account.name,
+            at: now,
+          ),
+        );
+      }
       return 'Punch in not allowed. Please contact the HR department.';
     }
     if (isOnFloor) return 'You are already punched in.';

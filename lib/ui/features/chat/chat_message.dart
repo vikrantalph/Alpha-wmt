@@ -408,12 +408,26 @@ class MessageRow extends StatefulWidget {
 class _MessageRowState extends State<MessageRow> {
   bool _hover = false;
   TextEditingController? _editing;
+  Map<String, String> _names = const {};
 
   bool get _mine => widget.message.senderId == widget.me;
 
   ChatMessage get _shown => widget.deletedTag && widget.message.deleted
       ? widget.message.revealed()
       : widget.message;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTaggable().then((people) {
+      if (!mounted) return;
+      setState(() {
+        _names = {
+          for (final person in people) chatKey(person.employeeId): person.name,
+        };
+      });
+    });
+  }
 
   @override
   void dispose() {
@@ -691,6 +705,11 @@ class _MessageRowState extends State<MessageRow> {
                     emoji: entry.key,
                     count: entry.value.length,
                     mine: entry.value.contains(widget.me),
+                    who: reactionWho(
+                      entry.value,
+                      me: widget.me,
+                      names: _names,
+                    ),
                     onTap: widget.readOnly
                         ? null
                         : () => widget.onReact(entry.key),
@@ -1007,11 +1026,15 @@ class _LinkTextState extends State<_LinkText> {
           text: link,
           recognizer: tap,
           mouseCursor: SystemMouseCursors.click,
-          style: AlphaType.body(15, height: 1.45, weight: FontWeight.w700)
-              .copyWith(
-                decoration: TextDecoration.underline,
-                decorationColor: AlphaColors.white,
-              ),
+          style: AlphaType.body(
+            15,
+            height: 1.45,
+            weight: FontWeight.w700,
+            color: AlphaColors.link,
+          ).copyWith(
+            decoration: TextDecoration.underline,
+            decorationColor: AlphaColors.link,
+          ),
         ),
       );
       from = match.start + link.length;
@@ -1037,10 +1060,12 @@ class _LinkTextState extends State<_LinkText> {
       ],
     );
     final style = AlphaType.body(15, height: 1.45);
+    final rich = Text.rich(span, style: style, softWrap: true);
     if (chatDesktopClipboard) {
-      return SelectableText.rich(span, style: style);
+      // SelectionArea keeps copy, and lets a link use the click cursor.
+      return SelectionArea(child: rich);
     }
-    return Text.rich(span, style: style, softWrap: true);
+    return rich;
   }
 }
 
@@ -1513,12 +1538,34 @@ class _EditBox extends StatelessWidget {
   }
 }
 
+/// Names of the people behind a reaction, for the hover label.
+String reactionWho(
+  Set<String> ids, {
+  required String me,
+  Map<String, String> names = const {},
+}) {
+  final labels = <String>[];
+  var mine = false;
+  for (final id in ids) {
+    if (chatKey(id) == chatKey(me)) {
+      mine = true;
+      continue;
+    }
+    final name = names[chatKey(id)]?.trim() ?? '';
+    labels.add(name.isEmpty ? id : name);
+  }
+  labels.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  if (mine) labels.add('You');
+  return labels.join(', ');
+}
+
 class _ReactionChip extends StatelessWidget {
   const _ReactionChip({
     this.emoji,
     this.count = 0,
     this.mine = false,
     this.icon,
+    this.who = '',
     required this.onTap,
   });
 
@@ -1526,11 +1573,12 @@ class _ReactionChip extends StatelessWidget {
   final int count;
   final bool mine;
   final IconData? icon;
+  final String who;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    final chip = Material(
       color: mine ? AlphaColors.white : AlphaColors.panel,
       shape: StadiumBorder(
         side: BorderSide(color: mine ? AlphaColors.white : AlphaColors.line),
@@ -1559,6 +1607,12 @@ class _ReactionChip extends StatelessWidget {
                 ),
         ),
       ),
+    );
+    if (who.isEmpty) return chip;
+    return Tooltip(
+      message: who,
+      waitDuration: const Duration(milliseconds: 250),
+      child: chip,
     );
   }
 }
@@ -1831,6 +1885,11 @@ class ChatComposer extends StatefulWidget {
 /// Everyone who can be tagged, read once per app run.
 List<OfficePerson>? _taggable;
 Future<List<OfficePerson>>? _taggableLoad;
+
+@visibleForTesting
+void debugRememberChatPeople(Iterable<OfficePerson> people) {
+  _taggable = [...people];
+}
 
 Future<List<OfficePerson>> _loadTaggable() {
   final ready = _taggable;

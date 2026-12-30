@@ -1,8 +1,11 @@
 import 'package:alpha_wmt/data/chat/chat_directory.dart';
 import 'package:alpha_wmt/data/chat/chat_link_preview.dart';
 import 'package:alpha_wmt/domain/models/chat.dart';
+import 'package:alpha_wmt/ui/core/alpha_theme.dart';
 import 'package:alpha_wmt/ui/features/chat/chat_message.dart';
 import 'package:alpha_wmt/ui/features/chat/chat_view.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -116,5 +119,97 @@ void main() {
     expect(find.text('Call sheet'), findsOneWidget);
     expect(find.text('Friday shoot details.'), findsOneWidget);
     expect(find.text('Studio'), findsOneWidget);
+
+    TextSpan? link;
+    void walk(InlineSpan span) {
+      if (span is! TextSpan) return;
+      if (span.text == 'https://example.com/call-sheet') link = span;
+      for (final child in span.children ?? const <InlineSpan>[]) {
+        walk(child);
+      }
+    }
+
+    for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+      walk(rich.text);
+    }
+    expect(link, isNotNull);
+    expect(link!.style?.color, AlphaColors.link);
+    expect(link!.style?.decorationColor, AlphaColors.link);
   });
+
+  testWidgets('hovering a chat link uses the click cursor', (tester) async {
+    ChatLinkPreviewDirectory.instance = ChatLinkPreviewDirectory(
+      client: MockClient((request) async {
+        return http.Response('<html></html>', 200);
+      }),
+    );
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final desk = ChatDirectory(meId: 'EMP1', meName: 'Vikrant')
+      ..ready = true
+      ..openId = 'general'
+      ..opened = const ChatRoom(
+        id: 'general',
+        kind: ChatKind.channel,
+        name: 'general',
+      );
+    desk.log.upsert(
+      ChatMessage(
+        id: 'a',
+        roomId: 'general',
+        senderId: 'EMP2',
+        senderName: 'Riya',
+        text: 'Please review this copy',
+        at: 1000,
+        rev: 1000,
+      ),
+    );
+    desk.log.upsert(
+      ChatMessage(
+        id: 'b',
+        roomId: 'general',
+        senderId: 'EMP2',
+        senderName: 'Riya',
+        text: 'https://example.com/call-sheet',
+        at: 2000,
+        rev: 2000,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatView(desk: desk)),
+      ),
+    );
+    await tester.pump();
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+
+    await mouse.moveTo(
+      tester.getCenter(
+        find.textContaining('Please review this copy', findRichText: true),
+      ),
+    );
+    await tester.pump();
+    expect(
+      RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+      SystemMouseCursors.text,
+    );
+
+    await mouse.moveTo(
+      tester.getCenter(
+        find.textContaining(
+          'https://example.com/call-sheet',
+          findRichText: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+      SystemMouseCursors.click,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }

@@ -11,6 +11,7 @@ abstract final class AlphaColors {
   static const ghost = Color(0xFF5A5A5A);
   static const warning = Color(0xFFE10600);
   static const online = Color(0xFF22C55E);
+  static const link = Color(0xFF4DA3FF);
 }
 
 abstract final class AlphaMotion {

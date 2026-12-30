@@ -165,7 +165,7 @@ void main() {
         home: Scaffold(body: ChatView(desk: _desk())),
       ),
     );
-    expect(find.byType(SelectableText), findsWidgets);
+    expect(find.byType(SelectionArea), findsWidgets);
     expect(find.text('Please review this copy'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
@@ -178,7 +178,7 @@ void main() {
         home: Scaffold(body: ChatView(desk: _desk())),
       ),
     );
-    expect(find.byType(SelectableText), findsNothing);
+    expect(find.byType(SelectionArea), findsNothing);
     expect(find.text('Please review this copy'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

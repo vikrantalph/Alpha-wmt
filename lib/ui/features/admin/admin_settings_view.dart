@@ -166,7 +166,7 @@ class _AdminSettingsViewState extends State<AdminSettingsView>
     }
     final version = _version.text.trim();
     if (version.isNotEmpty && !RegExp(r'^\d+(\.\d+)+$').hasMatch(version)) {
-      setState(() => _error = 'Enter the application version like 1.0.1.1.');
+      setState(() => _error = 'Enter the application version like 1.0.3.');
       return false;
     }
     final softwareVersion = _softwareVersion.text.trim().isEmpty
@@ -316,7 +316,7 @@ class _AdminSettingsViewState extends State<AdminSettingsView>
                       style: AlphaType.body(16),
                       decoration: const InputDecoration(
                         labelText: 'Application version',
-                        hintText: '1.0.1.1',
+                        hintText: '1.0.3',
                       ),
                     ),
                     const SizedBox(height: 8),

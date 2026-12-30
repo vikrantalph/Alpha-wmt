@@ -6,10 +6,9 @@ class StudioDepartment {
 }
 
 abstract final class AppConst {
-  static String appversion = '1.0.0';
-  static String buildNumber = '2';
+  static String appversion = '1.0.4';
 
-  /// Version the studio requires, stored as `app_version`, like `1.0.1.1`.
+  /// Version the studio requires, stored as `app_version`, like `1.0.3`.
   static String requiredVersion = '';
 
   /// Desktop version the studio requires, stored as `software_version`.
@@ -20,10 +19,10 @@ abstract final class AppConst {
   /// Download page opened on Windows and macOS when the software version does not match.
   static const softwareUpdateUrl = 'https://thealphaagency-1e87c.web.app';
 
-  static String get installedVersion => '$appversion.$buildNumber';
+  static String get installedVersion => appversion;
 
   /// Desktop software version for this build.
-  static String installedSoftwareVersion = '1.0.3';
+  static String installedSoftwareVersion = '1.0.4';
 
   /// True when the studio has set a version and this build is not that version
   static bool get needsUpdate => versionDiffers(requiredVersion);
